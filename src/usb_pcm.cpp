@@ -7,11 +7,10 @@
 namespace retrogo {
 namespace {
 constexpr unsigned Capacity = 2048;
-constexpr unsigned Prebuffer = 512;
 // 16,384 native samples for each 16,000 samples delivered to Windows.
 constexpr unsigned InputStep = 128, Phases = 125;
 static_assert(RG_AUDIO_RATE * Phases == 16000u * InputStep);
-static_assert((Capacity & (Capacity - 1)) == 0 && Prebuffer < Capacity);
+static_assert((Capacity & (Capacity - 1)) == 0 && UsbPcmLead + RG_AUDIO_FRAME_CAPACITY <= Capacity);
 static_assert(std::atomic<uint32_t>::is_always_lock_free);
 
 int16_t ring[Capacity];
@@ -30,10 +29,15 @@ unsigned usbPcmSubmit(const int16_t *samples, unsigned count) {
     return count;
 }
 
+bool usbPcmNeedsFrame() {
+    const uint32_t head = written.load(std::memory_order_relaxed);
+    return head - consumed.load(std::memory_order_acquire) < UsbPcmLead;
+}
+
 void usbAudioFill(int16_t *destination, uint16_t count) {
     uint32_t tail = consumed.load(std::memory_order_relaxed);
     const uint32_t head = written.load(std::memory_order_acquire);
-    if (!primed && head - tail >= Prebuffer) primed = true;
+    if (!primed && head - tail >= UsbPcmLead) primed = true;
     while (count && primed && head - tail >= 2) {
         const int32_t first = ring[tail & (Capacity - 1)];
         const int32_t second = ring[(tail + 1) & (Capacity - 1)];

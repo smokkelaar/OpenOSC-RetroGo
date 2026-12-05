@@ -110,6 +110,13 @@ void usbAudioStop() {
 
 bool usbAudioStreaming() { return uac::streaming(); }
 
+bool usbAudioHostClockActive() {
+    // The PCD records each EP1 IN completion. A host that selected the
+    // streaming interface but stopped taking packets must not stop the game.
+    const uint32_t last = openosc::usbLastActivity;
+    return uac::streaming() && HAL_GetTick() - last < 8;
+}
+
 void usbAudioIrq() {
     const auto before = device.dev_state;
     HAL_PCD_IRQHandler(&pcd);

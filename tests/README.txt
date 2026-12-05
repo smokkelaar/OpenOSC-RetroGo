@@ -50,8 +50,15 @@ ZT703S also checks the physical generator output and speaker connection.
 
 USB game audio
 --------------
+To check gain, mute, physical button edges and custom mappings:
+
+    c++ -std=c++17 -O2 -Iinclude tests/game_volume_host.cpp src/controls.cpp -o /tmp/rg-volume && /tmp/rg-volume
+
 The host test compares three seconds of 16 kHz USB packets with the exact
 fractional input timestamp for every sample. It exercises buffering across
-game frames, pause/resume, a full ring and starvation.
+game frames, pause/resume, a full ring and starvation. Two additional
+30-second runs use host clocks differing by ±0.3% and repeated 48 ms
+emulation stalls. Every captured sample is compared with the uninterrupted
+reference and the buffered lead is checked for drift.
 
     c++ -std=c++17 -O2 -Iinclude -I../OpenOSC-src/include tests/usb_pcm_test.cpp src/usb_pcm.cpp -o /tmp/rg-usb-pcm && /tmp/rg-usb-pcm

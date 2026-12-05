@@ -57,7 +57,7 @@ Place any required BIOS files under `/openosc/games/bios`.
 
 The directional pad handles movement by default. F1/F2 are Start/Select, and F3/F4 are A/B. On Mega Drive and Genesis, F1/F2 are C/Start. Hold **MENU** for half a second to pause. In menus, **MENU** or F1 confirms and F2 goes back or cancels.
 
-Choose **Controls / Button mapping** from the pause menu or press F3 in the library to edit the selected core's bindings. Select an action, press **MENU**, then press the physical key you want to assign. **AUTO**, **HOLD**, and **MODE** can be assigned to any action supported by the core. Press **MENU** to confirm the new binding or F2 to cancel at the confirmation screen. On a conflict the two actions exchange their bindings. If the selected action was unbound, the other action becomes unbound. Use F3 to clear a binding and F4 to restore the defaults.
+Choose **Controls / Button mapping** from the pause menu or press F3 in the library to edit the selected core's bindings. Select an action, press **MENU**, then press the physical key you want to assign. Cores with game audio reserve **AUTO RANGE** and **HOLD SAVE** for volume. Other cores allow both keys in the button mapping. Press **MENU** to confirm the new binding or F2 to cancel at the confirmation screen. On a conflict the two actions exchange their bindings. If the selected action was unbound, the other action becomes unbound. Use F3 to clear a binding and F4 to restore the defaults.
 
 Press **F2** in the library or select **Settings** in the pause menu to adjust the display or CPU clock. Under **Brightness**, use Left and Right to preview levels from 10% to 100% and **MENU** to save your choice. The menu header shows the estimated battery charge and voltage.
 
@@ -68,6 +68,11 @@ Cores with battery-backed SRAM load it when you open a game. Use **Save cartridg
 Hold the power button for two seconds to shut down from a game or menu. Retro-Go saves cartridge data and flushes storage before switching off.
 
 ### Game sound over USB
+
+While playing, press **AUTO RANGE** to lower the game volume or **HOLD SAVE**
+to raise it by ten percentage points. The level appears briefly in the
+upper-right corner. At 0% both USB and generator audio are silent. The level
+starts at 100% on boot and carries over when pausing or changing games.
 
 Connect the Zoyi to the PC with a USB data cable and boot with **F4** held.
 The Retro-Go library registers a USB Audio Class 1 recording device. In

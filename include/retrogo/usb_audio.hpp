@@ -5,5 +5,6 @@ namespace retrogo {
 bool usbAudioStart();
 void usbAudioStop();
 bool usbAudioStreaming();
+bool usbAudioHostClockActive();
 void usbAudioIrq();
 }

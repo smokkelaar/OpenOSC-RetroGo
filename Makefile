@@ -141,6 +141,10 @@ $(BUILD)/tests/usb/%.o: $(OPENOSC)/vendor/usb/Core/Src/%.c tests/support/usb/stm
 $(BUILD)/tests/usb-class: tests/usb_audio_class_host.cpp src/usb_audio_class.cpp include/retrogo/usb_audio_class.hpp $(USB_HOST_OBJECTS)
 	$(HOST_CXX) -std=c++17 -O2 $(USB_HOST_INC) $(filter %.cpp %.o,$^) -o $@
 
+$(BUILD)/tests/game-volume: tests/game_volume_host.cpp src/controls.cpp include/retrogo/game_volume.hpp include/retrogo/controls.hpp include/retrogo/core.h
+	@mkdir -p $(@D)
+	$(HOST_CXX) -std=c++17 -O2 -Iinclude $(filter %.cpp,$^) -o $@
+
 $(BUILD)/tests/ff.o: $(OPENOSC)/vendor/fatfs/ff.c $(GEN)/ffconf.h
 	@mkdir -p $(@D)
 	$(HOST_CC) -O2 $(HOST_INCLUDES) -c $< -o $@
@@ -178,9 +182,10 @@ test-roms:
 	$(PYTHON) tests/make_test_rom.py $(BUILD)/test-roms
 	$(PYTHON) tests/make_module_roms.py $(BUILD)/test-roms
 
-runtime-check: runtime test-roms $(BUILD)/tests/core $(BUILD)/tests/runtime $(BUILD)/tests/usb-class \
+runtime-check: runtime test-roms $(BUILD)/tests/core $(BUILD)/tests/runtime $(BUILD)/tests/usb-class $(BUILD)/tests/game-volume \
                $(addprefix $(BUILD)/tests/,a2600 a7800 cpc fceumm gw md msx nes pce sms tama tgbdual videopac wsv)
 	$(BUILD)/tests/usb-class
+	$(BUILD)/tests/game-volume
 	$(BUILD)/tests/runtime $(CORE_PACKAGES)
 	$(BUILD)/tests/core "$(BUILD)/test-roms/Pixel Lab DMG.gb"
 	$(BUILD)/tests/core "$(BUILD)/test-roms/Pixel Lab Color.gbc"
