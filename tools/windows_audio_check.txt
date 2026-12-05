@@ -1,0 +1,55 @@
+Retro-Go USB audio on Windows
+===========================
+
+The game firmware exposes "Zoyi RetroGo Audio" as a USB recording device.
+It sends mono, 16-bit PCM at 16000 Hz. A recording endpoint does not by itself
+play through the PC speakers.
+
+Native playback (persistent; no monitoring app required)
+------------------------------------------------------
+1. Connect the scope over USB, enter Retro-Go and select USB audio.
+2. Open Windows Control Panel > Hardware and Sound > Sound > Recording.
+3. Open Properties for the recording device whose hardware name is
+   "Zoyi RetroGo Audio". Do not select the PC microphone.
+4. On Listen, enable "Listen to this device". Leave "Playback through this
+   device" on "Default Playback Device", then Apply.
+5. Start a game. Windows remembers this Listen setting for that USB device.
+
+This changes only the Zoyi's monitoring setting. It does not require making
+Zoyi the default microphone. If Windows automatically selects a newly attached
+USB recording device as default, restore the microphone you used previously.
+To stop monitoring, clear the same Listen checkbox. Windows monitoring adds
+buffering latency; this is separate from the emulator's frame timing.
+
+Read-only reception check
+-------------------------
+From PowerShell in the repository directory:
+
+  & ./tools/windows_audio_check.ps1 -Mode List
+  & ./tools/windows_audio_check.ps1 -Mode Probe -Seconds 10
+
+The wrapper compiles windows_audio_check.cs with Windows' .NET Framework
+compiler in the user's temporary directory. No packages, administrator rights,
+audio default changes, volume changes or new drivers are needed by the checker.
+It uses the documented Windows Core Audio / WASAPI interfaces:
+https://learn.microsoft.com/windows/win32/coreaudio/capturing-a-stream
+
+List prints the current playback/recording defaults (role 0=console,
+1=multimedia, 2=communications) and active recording endpoints.
+Probe opens only a unique recording endpoint containing "Zoyi RetroGo Audio".
+It refuses to open any other microphone and refuses ambiguous matches.
+
+Probe reports the Windows engine mix format, received frames, packets,
+discontinuity/timestamp flags, peak and RMS level. Windows may expose its shared
+engine format as float; that does not change the USB wire format. A discontinuity
+on the first packet may be the normal beginning of a new capture stream.
+Samples are discarded immediately after computing statistics; no recording is
+saved. Nonzero PCM proves reception, not audible speaker playback. Digital
+silence can be normal while paused, in menus, or during a quiet part of a game.
+
+Exit codes: 0=successful inspection or samples received (including silence),
+1=argument/API/format error, 2=Zoyi not present for Probe, 3=no samples received.
+Do not run Probe in a loop while the scope is being updated or rebooted.
+
+The checker does not alter Windows privacy permissions. If Windows denies
+capture, check the normal desktop microphone access settings yourself.

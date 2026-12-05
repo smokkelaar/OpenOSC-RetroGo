@@ -4,6 +4,8 @@
 #include "retrogo/module.hpp"
 #include "retrogo/profile.hpp"
 #include "retrogo/saves.hpp"
+#include "retrogo/usb_audio.hpp"
+#include "retrogo/usb_pcm.hpp"
 #include "retrogo/view.hpp"
 #include "stm32h7xx_hal.h"
 #include "stm32h7xx_hal_adc.h"
@@ -17,12 +19,12 @@
 #include "openosc/platform/usb_core.hpp"
 #include "openosc/platform/watchdog.hpp"
 #include "openosc/storage/filesystem.hpp"
+#include "openosc/usb/clock_policy.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
 
-extern "C" void Default_Handler();
-extern "C" void OTG_HS_IRQHandler() { Default_Handler(); }
+extern "C" void OTG_HS_IRQHandler() { retrogo::usbAudioIrq(); }
 
 namespace retrogo {
 namespace {
@@ -110,6 +112,7 @@ constexpr unsigned clockMode(unsigned mhz) {
 
 static_assert(clockMode(200) == 0 && clockMode(280) < RunModeCount &&
               clockMode(340) < RunModeCount && clockMode(360) < RunModeCount);
+static_assert(usb::ClockPolicy::Mode == clockMode(200));
 
 class App {
 public:
@@ -141,11 +144,13 @@ private:
     void brightnessKeys(uint32_t keys);
     void loadBrightness();
     void clockKeys(uint32_t keys);
+    void startUsbAtActiveClock();
     void countRoms();
     bool selectedRom();
     bool chooseCore();
     void launch();
     void resume();
+    void stopGameAudio();
     void finish(Exit exit, bool preserve = true);
     void leave(Exit exit);
     void gameFrame(uint32_t now);
@@ -178,7 +183,8 @@ private:
     const char *notice_ = "";
     uint32_t autosave_ = 0, resumeKeys_ = 0, gameEdges_ = 0;
     bool ready_ = false, redraw_ = true, releasedToResume_ = true;
-    bool audioEnabled_ = false, audioPlaying_ = false, skippedVideo_ = false;
+    bool generatorEnabled_ = false, generatorPlaying_ = false, skippedVideo_ = false;
+    bool usbReady_ = false, usbStreaming_ = false, usbWaitingSupply_ = false;
     int16_t samples_[RG_AUDIO_FRAME_CAPACITY]{};
     Exit pendingExit_ = Exit::None;
 };
@@ -239,9 +245,18 @@ void App::settingsView(View &view) {
         std::snprintf(frequency, sizeof(frequency), "%u MHz", unsigned(RunModes[active].coreHz / 1000000u));
     view.row(CpuClock, "CPU clock", frequency, settingChoice_ == CpuClock);
 #if OPENOSC_BOARD == 703
-    view.row(GeneratorAudio, "Generator audio", audioEnabled_ ? "On" : "Off",
+    view.row(GeneratorAudio, "Generator audio", generatorEnabled_ ? "On" : "Off",
              settingChoice_ == GeneratorAudio);
+    constexpr unsigned usbRow = SettingCount;
+#else
+    constexpr unsigned usbRow = GeneratorAudio;
 #endif
+    if (usb::ClockPolicy::allows(active)) {
+        const char *status = usbReady_ ? "Ready" : usbWaitingSupply_ ? "Waiting" : "Failed";
+        view.row(usbRow, "USB game audio", usbStreaming_ ? "Streaming" : status, false);
+    } else {
+        view.row(usbRow, "USB audio needs 200 MHz", "Off", false);
+    }
     view.footer("MENU Select   F2 Back", notice_);
 }
 
@@ -291,9 +306,7 @@ void App::render() {
     case Page::Cores:
         view.start("Choose emulator", romName_);
         view.row(0, chosen_.id, "", true);
-#if OPENOSC_BOARD == 703
-        view.row(1, "Generator audio", chosen_.abi >= 4 ? "Available" : "Silent", false);
-#endif
+        view.row(1, "Game audio", chosen_.abi >= 4 ? "Available" : "Silent", false);
         view.footer("UP/DOWN Core  MENU Play  F2 Back  F3 Controls", notice_);
         break;
     case Page::Pause:
@@ -425,10 +438,10 @@ void App::launch() {
 }
 
 void App::resume() {
-    if (audioEnabled_ && core_.info().abi >= 4) {
-        audioPlaying_ = audioStart();
-        if (!audioPlaying_) {
-            audioEnabled_ = false;
+    if (generatorEnabled_ && core_.info().abi >= 4) {
+        generatorPlaying_ = audioStart();
+        if (!generatorPlaying_) {
+            generatorEnabled_ = false;
             notice_ = "Generator audio could not start.";
             page_ = Page::Pause;
             redraw_ = true;
@@ -444,9 +457,14 @@ void App::resume() {
     clock_.begin(mode.period_num, mode.period_den);
 }
 
-void App::finish(Exit exit, bool preserve) {
+void App::stopGameAudio() {
     audioStop();
-    audioPlaying_ = false;
+    generatorPlaying_ = false;
+    usbPcmReset();
+}
+
+void App::finish(Exit exit, bool preserve) {
+    stopGameAudio();
     redraw_ = true;
     if (preserve) {
         if (const auto message = save(RG_SRAM, true)) {
@@ -474,6 +492,7 @@ void App::leave(Exit exit) {
         notice_ = "Cannot reset SPI flash address mode.";
         return;
     }
+    usbAudioStop();
     if (exit == Exit::PowerOff) PowerControl::powerOff();
     // A library exit uses F4. Hand the boot selector a released key.
     View view{Canvas(video_.back())};
@@ -589,8 +608,8 @@ void App::settingsKeys(uint32_t keys) {
             notice_ = "Select the updated gb emulator for audio.";
             return;
         }
-        audioEnabled_ = !audioEnabled_;
-        notice_ = audioEnabled_ ? "Use gb with an active speaker line input." : "Generator audio off.";
+        generatorEnabled_ = !generatorEnabled_;
+        notice_ = generatorEnabled_ ? "Use gb with an active speaker line input." : "Generator audio off.";
     } else {
         const auto active = ClockControl::activeMode();
         clockChoice_ = 0;
@@ -636,6 +655,12 @@ void App::brightnessKeys(uint32_t keys) {
     page_ = Page::Settings;
 }
 
+void App::startUsbAtActiveClock() {
+    const bool allowed = usb::ClockPolicy::allows(ClockControl::activeMode());
+    usbReady_ = allowed && usbAudioStart();
+    usbWaitingSupply_ = allowed && !usbReady_ && !(PWR->CR3 & PWR_CR3_USB33RDY);
+}
+
 void App::clockKeys(uint32_t keys) {
     if (keys & Keypad::F2) {
         page_ = Page::Settings;
@@ -648,8 +673,10 @@ void App::clockKeys(uint32_t keys) {
     const auto wanted = clockMode(CpuSpeeds[clockChoice_]);
     if (wanted == previous) return;
 
-    // The emulator is paused and the storage bus uses HSI. Retune TIM2 once
-    // PLL1 is stable, then rebase the game's frame deadline when it resumes.
+    // Match OpenOSC's USB clock policy. The emulator is paused; detach the
+    // host before retiming and use the actual clock after any recovery.
+    if (usbReady_) usbAudioStop();
+    usbReady_ = usbStreaming_ = false;
     clock_.stop();
     const auto apply = [this](unsigned mode) {
         if (!ClockControl::selectPerformance(mode)) return false;
@@ -660,6 +687,7 @@ void App::clockKeys(uint32_t keys) {
     else if (apply(previous)) notice_ = "Clock change failed. Previous speed restored.";
     else if (apply(clockMode(200))) notice_ = "Clock change failed. 200 MHz restored.";
     else SystemReset::now();
+    startUsbAtActiveClock();
 }
 
 void App::controls(uint32_t keys) {
@@ -706,8 +734,7 @@ void App::controls(uint32_t keys) {
 
 void App::gameFrame(uint32_t now) {
     if (input_.menuLong(now) && !(resumeKeys_ & Keypad::Menu)) {
-        audioStop();
-        audioPlaying_ = false;
+        stopGameAudio();
         page_ = Page::Pause;
         pauseChoice_ = Resume;
         releasedToResume_ = false;
@@ -721,8 +748,9 @@ void App::gameFrame(uint32_t now) {
     const uint16_t *pixels = nullptr;
     const uint32_t start = profile::counter();
     RgAudioFrame audio{samples_, RG_AUDIO_FRAME_CAPACITY, 0};
+    const bool outputAudio = generatorPlaying_ || (usbStreaming_ && core_.info().abi >= 4);
     const auto status = core_.run(translate(bindings_, (input_.held() | gameEdges_) & ~resumeKeys_),
-                                  &pixels, audioPlaying_ ? &audio : nullptr);
+                                  &pixels, outputAudio ? &audio : nullptr);
     gameEdges_ = 0;
     if (status != RG_OK) {
         notice_ = describe(status);
@@ -730,12 +758,14 @@ void App::gameFrame(uint32_t now) {
         redraw_ = true;
         return;
     }
-    if (audioPlaying_ && audio.frames <= RG_AUDIO_FRAME_CAPACITY)
-        audioSubmit(samples_, audio.frames);
+    if (outputAudio && audio.frames <= RG_AUDIO_FRAME_CAPACITY) {
+        if (usbAudioStreaming()) usbPcmSubmit(samples_, audio.frames);
+        if (generatorPlaying_) audioSubmit(samples_, audio.frames);
+    }
     const uint32_t emulated = profile::counter();
     // A slow ROM bank read can put emulation an entire frame behind. Give
     // audio one frame to catch up without waiting for another LCD refresh.
-    skippedVideo_ = audioPlaying_ && !skippedVideo_ && clock_.nextFrameDue();
+    skippedVideo_ = outputAudio && !skippedVideo_ && clock_.nextFrameDue();
     if (!skippedVideo_) {
         scaler_.draw(video_.back(), pixels);
         video_.present();
@@ -749,8 +779,7 @@ void App::gameFrame(uint32_t now) {
         autosave_ = now;
         if (const auto message = save(RG_SRAM, true)) {
             notice_ = message;
-            audioStop();
-            audioPlaying_ = false;
+            stopGameAudio();
             page_ = Page::Pause;
             pauseChoice_ = SaveCart;
             redraw_ = true;
@@ -759,6 +788,15 @@ void App::gameFrame(uint32_t now) {
 }
 
 void App::poll(uint32_t now) {
+    if (usbWaitingSupply_ && (PWR->CR3 & PWR_CR3_USB33RDY)) {
+        startUsbAtActiveClock();
+        if (page_ == Page::Settings) redraw_ = true;
+    }
+    const bool streaming = usbAudioStreaming();
+    if (streaming != usbStreaming_) {
+        usbStreaming_ = streaming;
+        if (page_ == Page::Settings) redraw_ = true;
+    }
     input_.poll(Keypad::read(), now);
     if (input_.powerOffRequested(now)) {
         finish(Exit::PowerOff);
@@ -792,6 +830,7 @@ void App::run() {
     UsbCore::powerOff();
     executableRam();
     if (!video_.initialize()) SystemReset::now();
+    startUsbAtActiveClock();
     battery_.initialize();
     ready_ = nor_.initialize() && disk_.initialize() && fs_.mount(false) && prepareMedia();
     loadBrightness();

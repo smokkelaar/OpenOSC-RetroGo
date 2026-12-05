@@ -15,14 +15,17 @@ ARM = -mcpu=cortex-m7 -mthumb -mfpu=fpv5-d16 -mfloat-abi=hard
 COMMON = $(ARM) -ffunction-sections -fdata-sections -g2 -fstack-usage -MMD -MP
 LINK = $(ARM) -nostartfiles --specs=nano.specs --specs=nosys.specs -Wl,--gc-sections,--print-memory-usage
 INCLUDES = -Iinclude -I$(BUILD)/generated -I$(OPENOSC)/include -I$(OPENOSC)/vendor/cmsis \
-           -I$(OPENOSC)/vendor/hal/Inc -I$(OPENOSC)/vendor/fatfs
+           -I$(OPENOSC)/vendor/hal/Inc -I$(OPENOSC)/vendor/fatfs \
+           -I$(OPENOSC)/vendor/usb/Core/Inc -I$(OPENOSC)/vendor/usb/Class/MSC/Inc
 RUNTIME = $(COMMON) -Os -flto -DSTM32H7B0xx -DUSE_HAL_DRIVER -DHSE_VALUE=25000000U $(INCLUDES) $(if $(filter 1,$(PROFILE)),-DRETROGO_PROFILE)
 CXXFLAGS_RT = -std=gnu++17 -fno-exceptions -fno-rtti -fno-threadsafe-statics -Wall -Wextra -Wno-unused-parameter
 PLATFORM = platform/battery_monitor.cpp platform/board.cpp platform/cooperative_service.cpp platform/clocks.cpp platform/control_latch.cpp platform/dma_memory.cpp \
            platform/input.cpp platform/interrupts.cpp platform/power.cpp platform/usb_core.cpp platform/watchdog.cpp \
            display/drawing.cpp display/panel.cpp display/boot_splash.cpp startup/startup.cpp startup/vectors.S \
            storage/block_device.cpp storage/fat_disk.cpp storage/fat_time.cpp storage/filesystem.cpp storage/directories.cpp \
-           storage/nor_io.cpp storage/nor_probe.cpp storage/spi_bus.cpp update/crc32.cpp
+           storage/nor_io.cpp storage/nor_probe.cpp storage/spi_bus.cpp update/crc32.cpp \
+           usb/low_level.cpp usb/pcd_callbacks.cpp
+USB = vendor/usb/Core/Src/usbd_core.c vendor/usb/Core/Src/usbd_ctlreq.c vendor/usb/Core/Src/usbd_ioreq.c
 HAL = $(patsubst $(OPENOSC)/%,%,$(wildcard $(OPENOSC)/vendor/hal/Src/*.c))
 APPLICATION_DRIVERS = openosc/src/platform/input.o openosc/src/platform/battery_monitor.o \
                       openosc/vendor/hal/Src/stm32h7xx_hal_adc.o openosc/vendor/hal/Src/stm32h7xx_hal_adc_ex.o
@@ -66,7 +69,7 @@ $(GEN)/spi_bus.cpp: $(OPENOSC)/src/storage/spi_bus.cpp tools/runtime_clocks.py
 define Model
 $(1)_OBJECTS = $$(addprefix $(BUILD)/$(1)/,$$(SOURCES:.cpp=.o)) \
   $$(addprefix $(BUILD)/$(1)/openosc/src/,$$(patsubst %.S,%.o,$$(PLATFORM:.cpp=.o))) \
-  $$(addprefix $(BUILD)/$(1)/openosc/,$$(patsubst %.c,%.o,$$(HAL) $$(FAT)))
+  $$(addprefix $(BUILD)/$(1)/openosc/,$$(patsubst %.c,%.o,$$(HAL) $$(FAT) $$(USB)))
 
 # Enable the instrument keypad and battery drivers.
 $$(addprefix $(BUILD)/$(1)/,$$(APPLICATION_DRIVERS)): private RUNTIME += -DOPENOSC_APPLICATION
@@ -128,6 +131,15 @@ $(foreach module,$(CORE_RECIPES:cores/%/module.mk=%),$(eval $(call Module,$(modu
 HOST_CC ?= cc
 HOST_CXX ?= c++
 HOST_INCLUDES = -Itests/support -Iinclude -I$(GEN) -I$(OPENOSC)/include -I$(OPENOSC)/vendor/fatfs
+USB_HOST_INC = -Itests/support/usb -Iinclude -I$(OPENOSC)/include -I$(OPENOSC)/vendor/usb/Core/Inc
+USB_HOST_OBJECTS = $(patsubst vendor/usb/Core/Src/%.c,$(BUILD)/tests/usb/%.o,$(USB))
+
+$(BUILD)/tests/usb/%.o: $(OPENOSC)/vendor/usb/Core/Src/%.c tests/support/usb/stm32h7xx_hal.h
+	@mkdir -p $(@D)
+	$(HOST_CC) -std=c11 -O2 $(USB_HOST_INC) -c $< -o $@
+
+$(BUILD)/tests/usb-class: tests/usb_audio_class_host.cpp src/usb_audio_class.cpp include/retrogo/usb_audio_class.hpp $(USB_HOST_OBJECTS)
+	$(HOST_CXX) -std=c++17 -O2 $(USB_HOST_INC) $(filter %.cpp %.o,$^) -o $@
 
 $(BUILD)/tests/ff.o: $(OPENOSC)/vendor/fatfs/ff.c $(GEN)/ffconf.h
 	@mkdir -p $(@D)
@@ -166,8 +178,9 @@ test-roms:
 	$(PYTHON) tests/make_test_rom.py $(BUILD)/test-roms
 	$(PYTHON) tests/make_module_roms.py $(BUILD)/test-roms
 
-runtime-check: runtime test-roms $(BUILD)/tests/core $(BUILD)/tests/runtime \
+runtime-check: runtime test-roms $(BUILD)/tests/core $(BUILD)/tests/runtime $(BUILD)/tests/usb-class \
                $(addprefix $(BUILD)/tests/,a2600 a7800 cpc fceumm gw md msx nes pce sms tama tgbdual videopac wsv)
+	$(BUILD)/tests/usb-class
 	$(BUILD)/tests/runtime $(CORE_PACKAGES)
 	$(BUILD)/tests/core "$(BUILD)/test-roms/Pixel Lab DMG.gb"
 	$(BUILD)/tests/core "$(BUILD)/test-roms/Pixel Lab Color.gbc"

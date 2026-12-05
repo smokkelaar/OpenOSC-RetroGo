@@ -47,3 +47,11 @@ in the soundtrack, mute/resume and restoring a saved game state.
 
 These are software tests. Listening through an AC-coupled line input on a
 ZT703S also checks the physical generator output and speaker connection.
+
+USB game audio
+--------------
+The host test compares three seconds of 16 kHz USB packets with the exact
+fractional input timestamp for every sample. It exercises buffering across
+game frames, pause/resume, a full ring and starvation.
+
+    c++ -std=c++17 -O2 -Iinclude -I../OpenOSC-src/include tests/usb_pcm_test.cpp src/usb_pcm.cpp -o /tmp/rg-usb-pcm && /tmp/rg-usb-pcm

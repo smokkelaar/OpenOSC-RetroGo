@@ -67,6 +67,23 @@ Cores with battery-backed SRAM load it when you open a game. Use **Save cartridg
 
 Hold the power button for two seconds to shut down from a game or menu. Retro-Go saves cartridge data and flushes storage before switching off.
 
+### Game sound over USB
+
+Connect the Zoyi to the PC with a USB data cable and boot with **F4** held.
+The Retro-Go library registers a USB Audio Class 1 recording device. In
+Windows, open `mmsys.cpl`, select the Zoyi recording device under
+**Recording → Properties → Listen**, enable **Listen to this device**, and
+select your speakers or headphones. Choose your Pokémon ROM and select the
+updated **gb** core if prompted. Retro-Go supplies mono 16-bit PCM at 16 kHz.
+Game sound starts when you play and goes silent when you pause. Under **F2 →
+Settings**, **USB game audio** shows **Ready** after USB initialization and
+**Streaming** when the computer has opened the recording stream. The
+**Generator audio** switch controls the physical jack independently.
+USB audio uses the default **200 MHz** CPU clock. Choosing a faster clock
+disconnects the USB audio device. Returning to 200 MHz reconnects it.
+
+### Game sound through the generator output
+
 On the ZT703S, the updated `gb` core plays Game Boy audio in mono through
 the signal generator port on the side. Install the matching combined firmware
 and `gb.rgc` together. Existing cartridge saves stay with the same core ID.
