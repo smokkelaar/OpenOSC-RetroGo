@@ -41,6 +41,8 @@ https://learn.microsoft.com/windows/win32/coreaudio/capturing-a-stream
 List prints the current playback/recording defaults (role 0=console,
 1=multimedia, 2=communications), active recording endpoints, and any inactive
 Zoyi endpoints with their state (disabled, unplugged or not present).
+It also reads the default speakers' current volume and mute state without
+changing either.
 Probe opens only a unique recording endpoint containing "Zoyi RetroGo Audio".
 It refuses to open any other microphone and refuses ambiguous matches.
 

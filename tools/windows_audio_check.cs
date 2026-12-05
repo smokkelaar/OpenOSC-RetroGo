@@ -68,6 +68,22 @@ namespace RetroGoAudioCheck {
         [PreserveSig] int ReleaseBuffer(uint frames);
         [PreserveSig] int GetNextPacketSize(out uint frames);
     }
+    [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IEndpointVolume {
+        [PreserveSig] int RegisterControlChangeNotify(IntPtr notify);
+        [PreserveSig] int UnregisterControlChangeNotify(IntPtr notify);
+        [PreserveSig] int GetChannelCount(out uint channels);
+        [PreserveSig] int SetMasterVolumeLevel(float level, IntPtr context);
+        [PreserveSig] int SetMasterVolumeLevelScalar(float level, IntPtr context);
+        [PreserveSig] int GetMasterVolumeLevel(out float level);
+        [PreserveSig] int GetMasterVolumeLevelScalar(out float level);
+        [PreserveSig] int SetChannelVolumeLevel(uint channel, float level, IntPtr context);
+        [PreserveSig] int SetChannelVolumeLevelScalar(uint channel, float level, IntPtr context);
+        [PreserveSig] int GetChannelVolumeLevel(uint channel, out float level);
+        [PreserveSig] int GetChannelVolumeLevelScalar(uint channel, out float level);
+        [PreserveSig] int SetMute([MarshalAs(UnmanagedType.Bool)] bool mute, IntPtr context);
+        [PreserveSig] int GetMute([MarshalAs(UnmanagedType.Bool)] out bool mute);
+    }
 
     static class Program {
         [DllImport("ole32.dll")] static extern int PropVariantClear(ref PropVariant value);
@@ -87,6 +103,17 @@ namespace RetroGoAudioCheck {
             } finally { Release(store); }
         }
         static string DeviceId(IDevice device) { string id; Check(device.GetId(out id)); return id; }
+        static void SpeakerLevel(IDevice device) {
+            object volumeObject = null;
+            try {
+                Guid iid = new Guid("5CDF2C82-841E-4546-9722-0CF74078229A");
+                Check(device.Activate(ref iid, 23, IntPtr.Zero, out volumeObject));
+                IEndpointVolume volume = (IEndpointVolume)volumeObject;
+                float level; bool mute;
+                Check(volume.GetMasterVolumeLevelScalar(out level)); Check(volume.GetMute(out mute));
+                Console.WriteLine("  volume_percent={0:F1} muted={1}", level * 100, mute);
+            } finally { Release(volumeObject); }
+        }
         static void Defaults(IDeviceEnumerator devices) {
             for (int flow = 0; flow < 2; ++flow) {
             for (int role = 0; role < 3; ++role) {
@@ -96,6 +123,7 @@ namespace RetroGoAudioCheck {
                     int hr = devices.GetDefaultAudioEndpoint(flow, role, out device);
                     if (hr < 0) { Console.WriteLine("DEFAULT_{0} role={1} unavailable=0x{2:X8}", direction, role, hr); continue; }
                     Console.WriteLine("DEFAULT_{0} role={1} name={2}\n  id={3}", direction, role, DeviceName(device), DeviceId(device));
+                    if (flow == 0) SpeakerLevel(device);
                 } finally { Release(device); }
             }
             }
