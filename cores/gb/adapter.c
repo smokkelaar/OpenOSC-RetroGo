@@ -8,7 +8,9 @@
 #include "gnuboy/rtc.h"
 #include "gnuboy/sound.h"
 
-enum { BankBytes = 16384, CacheSlots = 8, FrameCycles = 35112, StateVersion = 1 };
+/* Keep frequently switched music and graphics banks resident during play.
+ * The fixed bank and these slots live in the 512 KiB loadable core arena. */
+enum { BankBytes = 16384, CacheSlots = 14, FrameCycles = 35112, StateVersion = 1 };
 static RgHost host;
 static byte fixed_bank[BankBytes];
 static struct {

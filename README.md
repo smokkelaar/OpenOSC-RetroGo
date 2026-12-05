@@ -84,6 +84,10 @@ Game sound starts when you play and goes silent when you pause. Under **F2 →
 Settings**, **USB game audio** shows **Ready** after USB initialization and
 **Streaming** when the computer has opened the recording stream. The
 **Generator audio** switch controls the physical jack independently.
+While the computer is listening, the game follows the USB audio clock. The
+updated **gb.rgc** keeps fourteen switchable 16 KiB ROM banks in RAM to
+reduce pauses while loading music and graphics. Install the combined firmware
+and this core together.
 USB audio uses the default **200 MHz** CPU clock. Choosing a faster clock
 disconnects the USB audio device. Returning to 200 MHz reconnects it.
 
