@@ -145,6 +145,7 @@ private:
     void loadBrightness();
     void clockKeys(uint32_t keys);
     void startUsbAtActiveClock();
+    bool initializeStorage();
     void countRoms();
     bool selectedRom();
     bool chooseCore();
@@ -174,6 +175,7 @@ private:
     RgCoreHeader chosen_{};
     Bindings bindings_{};
     char romName_[256]{}, romPath_[PathSize]{}, corePath_[PathSize]{};
+    char storageError_[64]{};
     Page page_ = Page::Library, menuParent_ = Page::Pause;
     unsigned choice_ = 0, firstVisible_ = 0, romCount_ = 0, pauseChoice_ = 0;
     unsigned settingChoice_ = 0, clockChoice_ = 0;
@@ -219,7 +221,7 @@ void App::libraryView(View &view) {
     if (romCount_) std::snprintf(sub, sizeof(sub), "%u / %u   ROM LIBRARY", choice_ + 1, romCount_);
     else std::strcpy(sub, "ROM LIBRARY");
     view.start("Retro-Go", sub);
-    if (!ready_) view.message("Storage unavailable", "Check the FAT disk in OpenOSC Recovery.");
+    if (!ready_) view.message("Storage unavailable", storageError_);
     else if (!romCount_) view.message("No games found", "Copy ROMs to /openosc/games/roms.");
     else {
         Directory list(RomsPath);
@@ -824,20 +826,40 @@ void App::poll(uint32_t now) {
     }
 }
 
+bool App::initializeStorage() {
+    if (!nor_.initialize() || !disk_.initialize()) {
+        std::snprintf(storageError_, sizeof storageError_, "%s [%06lX]",
+                      nor_.error() ? nor_.error() : "Flash read failed",
+                      static_cast<unsigned long>(nor_.geometry().jedecId));
+        return false;
+    }
+    if (!fs_.mount(false)) {
+        std::snprintf(storageError_, sizeof storageError_, "FAT mount error %u", unsigned(fs_.result()));
+        return false;
+    }
+    const char *path = nullptr;
+    const auto result = prepareMedia(path);
+    if (result == FR_OK) return true;
+    std::snprintf(storageError_, sizeof storageError_, "FAT %u at %s", unsigned(result), path);
+    return false;
+}
+
 void App::run() {
     profile::stackStart();
     if (!Board::initialize() || !clock_.initialize()) SystemReset::now();
     UsbCore::powerOff();
     executableRam();
     if (!video_.initialize()) SystemReset::now();
-    startUsbAtActiveClock();
     battery_.initialize();
-    ready_ = nor_.initialize() && disk_.initialize() && fs_.mount(false) && prepareMedia();
+    ready_ = initializeStorage();
     loadBrightness();
     countRoms();
     if (ready_ && fs_.refreshFree() && fs_.freeBytes() < 16384) notice_ = "Disk is low on free space.";
     render();
     profile::libraryReady();
+    // Let local SPI/FAT probing, directory setup and the first display update
+    // finish before Windows begins enumerating the audio interface.
+    startUsbAtActiveClock();
     while (true) {
         const uint32_t now = Board::milliseconds();
         Watchdog::heartbeat();

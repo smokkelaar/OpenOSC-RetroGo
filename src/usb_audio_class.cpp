@@ -14,7 +14,9 @@ alignas(4) uint8_t configuration[] = {
     9, 2, 100,0, 2,1,0, 0xc0,50,          // Self-powered, configuration 1
     9, 4, 0,0,0, 1,1,0,0,                  // AC interface
     9, 0x24,1, 0,1, 30,0, 1,1,            // AC header, includes AS interface 1
-    12,0x24,2, 1, 0x13,0x07,0, 1,0,0,0,2, // Embedded synthesizer, mono
+    // Expose the game's mono mix as a line input. Windows hides UAC1's
+    // embedded-synthesizer terminal by default (KSNODETYPE_SYNTHESIZER).
+    12,0x24,2, 1, 0x03,0x06,0, 1,0,0,0,2, // Line connector, mono
     9, 0x24,3, 2, 1,1,0,1,0,               // USB streaming terminal fed by ID 1
     9, 4, 1,0,0, 1,2,0,0,                  // AS alternate 0, idle
     9, 4, 1,1,1, 1,2,0,0,                  // AS alternate 1, streaming

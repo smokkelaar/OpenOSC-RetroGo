@@ -104,14 +104,15 @@ namespace RetroGoAudioCheck {
             IDeviceCollection collection = null;
             IDevice found = null;
             try {
-                Check(devices.EnumAudioEndpoints(1, 1, out collection));
+                Check(devices.EnumAudioEndpoints(1, 15, out collection));
                 uint count; Check(collection.GetCount(out count));
                 for (uint i = 0; i < count; ++i) {
                     IDevice device; Check(collection.Item(i, out device));
                     string name = DeviceName(device);
                     bool match = name.IndexOf(Product, StringComparison.OrdinalIgnoreCase) >= 0;
-                    if (list) Console.WriteLine("CAPTURE name={0}\n  id={1}\n  retrogo={2}", name, DeviceId(device), match);
-                    if (match) {
+                    uint state; Check(device.GetState(out state));
+                    if (list && (state == 1 || match)) Console.WriteLine("CAPTURE name={0}\n  id={1}\n  retrogo={2} state={3} (1=active,2=disabled,4=not present,8=unplugged)", name, DeviceId(device), match, state);
+                    if (match && state == 1) {
                         if (found != null) { Release(device); throw new InvalidOperationException("More than one RetroGo capture endpoint; disconnect the extra device."); }
                         found = device;
                     } else Release(device);
@@ -204,7 +205,7 @@ namespace RetroGoAudioCheck {
                 IDeviceEnumerator devices = (IDeviceEnumerator)enumeratorObject;
                 Defaults(devices); device = FindCapture(devices, true);
                 if (device == null) {
-                    Console.WriteLine("RETROGO_NOT_FOUND: enter RetroGo and enable USB audio. No audio settings changed.");
+                    Console.WriteLine("RETROGO_NOT_ACTIVE: enter RetroGo, enable USB audio and check that its Windows recording endpoint is enabled. No audio settings changed.");
                     return probe ? 2 : 0;
                 }
                 if (!probe) return 0;

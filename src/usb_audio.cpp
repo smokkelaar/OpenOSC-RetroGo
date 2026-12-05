@@ -20,7 +20,7 @@ bool started;
 // ST's STM32 USB AUDIO demo identity (0483:5730). These development images
 // enumerate separately from OpenOSC's USBTMC/CDC and the Recovery disk.
 // The PIO FIFO always reads whole words, including at the end of EP0 replies.
-alignas(4) uint8_t deviceId[20] = {18,1, 0,2, 0,0,0,64, 0x83,0x04,0x30,0x57, 0,1,1,2,3,1};
+alignas(4) uint8_t deviceId[20] = {18,1, 0,2, 0,0,0,64, 0x83,0x04,0x30,0x57, 1,1,1,2,3,1};
 alignas(4) uint8_t langId[] = {4,3,9,4};
 alignas(4) uint8_t stringBuffer[64];
 uint8_t *identity(USBD_SpeedTypeDef, uint16_t *length) { *length = deviceId[0]; return deviceId; }

@@ -12,6 +12,9 @@ Native playback (persistent; no monitoring app required)
 2. Open Windows Control Panel > Hardware and Sound > Sound > Recording.
 3. Open Properties for the recording device whose hardware name is
    "Zoyi RetroGo Audio". Do not select the PC microphone.
+   If it is disabled, right-click the recording-device list, show disabled
+   devices, then enable only the Zoyi. Early synthesizer-terminal firmware was
+   hidden/disabled by Windows automatically; later line-input firmware is visible.
 4. On Listen, enable "Listen to this device". Leave "Playback through this
    device" on "Default Playback Device", then Apply.
 5. Start a game. Windows remembers this Listen setting for that USB device.
@@ -36,7 +39,8 @@ It uses the documented Windows Core Audio / WASAPI interfaces:
 https://learn.microsoft.com/windows/win32/coreaudio/capturing-a-stream
 
 List prints the current playback/recording defaults (role 0=console,
-1=multimedia, 2=communications) and active recording endpoints.
+1=multimedia, 2=communications), active recording endpoints, and any inactive
+Zoyi endpoints with their state (disabled, unplugged or not present).
 Probe opens only a unique recording endpoint containing "Zoyi RetroGo Audio".
 It refuses to open any other microphone and refuses ambiguous matches.
 

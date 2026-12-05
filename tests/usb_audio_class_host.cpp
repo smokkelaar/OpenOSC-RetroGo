@@ -33,7 +33,10 @@ void checkDescriptor() {
             assert(d[5] == 1 && d[4] == ((intf == 1 && alt == 1) ? 1 : 0));
         } else if (d[1] == 0x24 && intf == 0) {
             if (d[2] == 1) assert(d[5] == 30 && d[7] == 1 && d[8] == 1);
-            if (d[2] == 2) { ++terminals; assert(d[3] == 1 && d[7] == 1); }
+            if (d[2] == 2) {
+                ++terminals;
+                assert(d[3] == 1 && d[4] == 3 && d[5] == 6 && d[7] == 1 && d[8] == 0 && d[9] == 0);
+            }
             if (d[2] == 3) { ++terminals; assert(d[3] == 2 && d[4] == 1 && d[5] == 1 && d[7] == 1); }
         } else if (d[1] == 0x24 && intf == 1) {
             assert(alt == 1);
