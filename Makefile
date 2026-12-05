@@ -21,7 +21,7 @@ CXXFLAGS_RT = -std=gnu++17 -fno-exceptions -fno-rtti -fno-threadsafe-statics -Wa
 PLATFORM = platform/battery_monitor.cpp platform/board.cpp platform/cooperative_service.cpp platform/clocks.cpp platform/control_latch.cpp platform/dma_memory.cpp \
            platform/input.cpp platform/interrupts.cpp platform/power.cpp platform/usb_core.cpp platform/watchdog.cpp \
            display/drawing.cpp display/panel.cpp display/boot_splash.cpp startup/startup.cpp startup/vectors.S \
-           storage/block_device.cpp storage/fat_disk.cpp storage/filesystem.cpp storage/directories.cpp \
+           storage/block_device.cpp storage/fat_disk.cpp storage/fat_time.cpp storage/filesystem.cpp storage/directories.cpp \
            storage/nor_io.cpp storage/nor_probe.cpp storage/spi_bus.cpp update/crc32.cpp
 HAL = $(patsubst $(OPENOSC)/%,%,$(wildcard $(OPENOSC)/vendor/hal/Src/*.c))
 APPLICATION_DRIVERS = openosc/src/platform/input.o openosc/src/platform/battery_monitor.o \

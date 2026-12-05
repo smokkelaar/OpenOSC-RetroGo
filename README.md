@@ -71,6 +71,39 @@ Audio output is disabled.
 
 ## Build locally
 
+This `codex/net1-games` branch reserves more application flash for the custom
+OpenOSC 0.23.4 NET1 firmware, including its CP and PLC features. Build against
+the exact committed base to preserve those changes:
+
+```sh
+make OPENOSC=../OpenOSC-src OPENOSC_REF=f685df3d29f941614664f24505c69be5fbc9cf62
+```
+
+The OpenOSC application vectors remain at `0x08040400`, with 1,571,840 bytes
+available before the Retro-Go image header at `0x081C0000`. Retro-Go vectors
+start at `0x081C0400`, followed by at most 255 KiB of payload, ending at
+`0x08200000`. The package generator, boot validator and runtime linker use this
+same layout. Both applications must be rebuilt together; an upstream runtime
+linked at `0x081A0400` cannot be reused. Emulator core addresses and the FAT
+data directories are unchanged. The Recovery bootloader is not replaced.
+
+The upstream release packages contain upstream OpenOSC instead of NET1.
+Installing one replaces the custom application until the NET1 package is
+reinstalled through Recovery. Keep a copy of the NET1 package and back up the
+instrument's `/openosc` directory before changing firmware.
+
+For host validation of the relocated slot and the real boot selector, run
+`python -m unittest discover -s tests -v`. See [test coverage and limits](tests/README.txt).
+On Linux, `RETROGO_SANITIZE=1` enables ASAN and UBSAN for these checks.
+These tests do not require a connected instrument. The upstream `make check`
+target references additional runtime/installer test files absent from this
+source release; it is not the test command for this branch.
+
+The NET1 base is available in
+[smokkelaar/OpenOSC](https://github.com/smokkelaar/OpenOSC/tree/f685df3d29f941614664f24505c69be5fbc9cf62).
+ROMs, cartridge saves, calibration records and instrument backups are private
+user data and are not included in this repository.
+
 Use Linux with Git, GNU Make, Python 3.9 or later, PlatformIO, and a checkout of [OpenOSC](https://github.com/bve/OpenOSC).
 
 ```sh
