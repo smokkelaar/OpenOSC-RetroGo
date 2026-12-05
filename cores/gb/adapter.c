@@ -233,7 +233,10 @@ enum RgResult rg_load(enum RgSaveKind kind, const void *data, uint32_t size)
         pal_dirty();
         mem_updatemap();
     }
-    rtc.epoch = cart_seconds();
+    /* A clocked cartridge resumes from its saved time. Non-RTC cartridges
+     * retain this legacy prefix verbatim so an unchanged battery save keeps
+     * the same checksum after loading on a different boot. */
+    if (mbc.rtc) rtc.epoch = cart_seconds();
     memcpy(cart, (const byte *)data + prefix, ram.cart_bytes);
     return rom_error ? RG_ROM_IO : RG_OK;
 }
