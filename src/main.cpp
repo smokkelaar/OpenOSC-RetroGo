@@ -161,6 +161,7 @@ private:
     void loadBindings();
     void persistBindings(const Bindings &newBindings);
     const char *save(RgSaveKind kind, bool quiet, bool periodic = false);
+    const char *stepCheckpoint(bool drain = false);
     const char *restore(RgSaveKind kind, bool quiet);
 
     NorFlash nor_;
@@ -187,6 +188,9 @@ private:
     const char *notice_ = "";
     uint32_t autosave_ = 0, resumeKeys_ = 0, gameEdges_ = 0;
     uint32_t savedRamBytes_ = 0, savedRamCrc_ = 0;
+    SaveCheckpoint checkpoint_;
+    uint32_t checkpointBytes_ = 0, checkpointCrc_ = 0;
+    unsigned audioLead_ = UsbPcmLead;
     bool ready_ = false, redraw_ = true, releasedToResume_ = true;
     bool generatorEnabled_ = false, generatorPlaying_ = false, skippedVideo_ = false;
     bool producedPcm_ = false;
@@ -392,7 +396,26 @@ void App::openControls(Page parent) {
         if (chosen_.action_mask & (1u << i)) actions_[actionCount_++] = i;
 }
 
+const char *App::stepCheckpoint(bool drain) {
+    do {
+        const auto status = checkpoint_.step();
+        if (status != SaveStatus::Ok) return describe(status);
+        Watchdog::progress();
+    } while (drain && checkpoint_.active());
+    if (!checkpoint_.active()) {
+        savedRamBytes_ = checkpointBytes_;
+        savedRamCrc_ = checkpointCrc_;
+    }
+    return nullptr;
+}
+
 const char *App::save(RgSaveKind kind, bool quiet, bool periodic) {
+    if (checkpoint_.active()) {
+        if (periodic) return nullptr;
+        // Manual saves run while paused. Finish publishing the captured SRAM
+        // before reusing its buffer for a different cartridge/state snapshot.
+        if (const char *error = stepCheckpoint(true)) return error;
+    }
     if (!core_.snapshots()) return quiet ? nullptr : "Core does not support saving.";
     const uint32_t bytes = core_.save(kind, snapshot, sizeof(snapshot));
     if (!bytes)
@@ -403,8 +426,14 @@ const char *App::save(RgSaveKind kind, bool quiet, bool periodic) {
     // matches the last successfully restored or written cartridge record.
     const auto crc = kind == RG_SRAM ? Crc32::compute(snapshot, bytes) : 0u;
     if (periodic && kind == RG_SRAM && bytes == savedRamBytes_ && crc == savedRamCrc_) return nullptr;
-    const auto result = SavePair(SavesPath, core_.info().id, rom_.identity(),
-                                 kind == RG_STATE ? "state" : "sram").write(snapshot, bytes);
+    const SavePair pair(SavesPath, core_.info().id, rom_.identity(), kind == RG_STATE ? "state" : "sram");
+    if (periodic) {
+        checkpointBytes_ = bytes;
+        checkpointCrc_ = crc;
+        checkpoint_.start(pair, snapshot, bytes, crc);
+        return nullptr;
+    }
+    const auto result = pair.write(snapshot, bytes);
     if (result == SaveStatus::Ok && kind == RG_SRAM) {
         savedRamBytes_ = bytes;
         savedRamCrc_ = crc;
@@ -413,6 +442,9 @@ const char *App::save(RgSaveKind kind, bool quiet, bool periodic) {
 }
 
 const char *App::restore(RgSaveKind kind, bool quiet) {
+    if (checkpoint_.active()) {
+        if (const char *error = stepCheckpoint(true)) return error;
+    }
     if (!core_.snapshots()) return quiet ? nullptr : "Core does not support loading.";
     uint32_t bytes = 0;
     const auto result = SavePair(SavesPath, core_.info().id, rom_.identity(),
@@ -488,12 +520,14 @@ void App::resume() {
 void App::stopGameAudio() {
     audioStop();
     generatorPlaying_ = false;
+    audioLead_ = UsbPcmLead;
     usbPcmReset();
 }
 
 void App::finish(Exit exit, bool preserve) {
     stopGameAudio();
     redraw_ = true;
+    if (!preserve) checkpoint_.cancel();
     if (preserve) {
         if (const auto message = save(RG_SRAM, true)) {
             notice_ = message;
@@ -779,7 +813,12 @@ void App::gameFrame(uint32_t now) {
     if (edges & ~(Keypad::Menu | volumeKeys)) profile::button();
     gameEdges_ |= edges & ~volumeKeys;
     const bool hostPaced = producedPcm_ && usbStreaming_ && usbAudioHostClockActive();
-    if (hostPaced ? !usbPcmNeedsFrame() : !clock_.due()) return;
+    const bool generatorPaced = producedPcm_ && generatorPlaying_ &&
+                                (checkpoint_.active() || audioLead_ > UsbPcmLead);
+    const bool queuePaced = hostPaced || generatorPaced;
+    const bool needsFrame = (hostPaced && usbPcmNeedsFrame(audioLead_)) ||
+                            (generatorPaced && audioQueued() < audioLead_);
+    if (queuePaced ? !needsFrame : !clock_.due()) return;
     const uint16_t *pixels = nullptr;
     const uint32_t start = profile::counter();
     RgAudioFrame audio{samples_, RG_AUDIO_FRAME_CAPACITY, 0};
@@ -803,10 +842,12 @@ void App::gameFrame(uint32_t now) {
     const uint32_t emulated = profile::counter();
     // If a ROM read drained the queue, replenish it before scaling more
     // pictures. Still show progress while catching up on a demanding scene.
-    skippedVideo_ = hostPaced ? usbPcmNeedsFrame() && now - lastGamePresentMs_ < 50
+    const bool refill = (hostPaced && usbPcmNeedsFrame(audioLead_)) ||
+                        (generatorPaced && audioQueued() < audioLead_);
+    skippedVideo_ = queuePaced ? refill && now - lastGamePresentMs_ < 50
                               : outputAudio && !skippedVideo_ && clock_.nextFrameDue();
     uint16_t *back = nullptr;
-    if (!skippedVideo_) back = hostPaced ? video_.backIfReady() : video_.back();
+    if (!skippedVideo_) back = queuePaced ? video_.backIfReady() : video_.back();
     if (back) {
         scaler_.draw(back, pixels);
         if (volumeVisible_) {
@@ -826,16 +867,28 @@ void App::gameFrame(uint32_t now) {
     profile::frame(start, emulated, presented);
     if (profile::needsCopyBenchmark())
         profile::copyBenchmark(video_.back(), pixels, core_.videoMode().width, core_.videoMode().height);
-    clock_.advance(hostPaced);
-    if (now - autosave_ >= 90000) {
+    clock_.advance(queuePaced);
+    const char *saveError = nullptr;
+    if (checkpoint_.active()) {
+        // Build reserve gradually and refill after individual flash operations.
+        // A stopped USB capture never blocks an offline or analog-only game.
+        audioLead_ = std::min(UsbPcmCheckpointLead, audioLead_ + 64u);
+        constexpr unsigned Reserve = UsbPcmCheckpointLead - RG_AUDIO_FRAME_CAPACITY;
+        if ((!hostPaced || usbPcmQueued() >= Reserve) && (!generatorPaced || audioQueued() >= Reserve))
+            saveError = stepCheckpoint();
+    } else if (now - autosave_ >= 90000) {
         autosave_ = now;
-        if (const auto message = save(RG_SRAM, true, true)) {
-            notice_ = message;
-            stopGameAudio();
-            page_ = Page::Pause;
-            pauseChoice_ = SaveCart;
-            redraw_ = true;
-        }
+        saveError = save(RG_SRAM, true, true);
+    } else if (audioLead_ > UsbPcmLead) {
+        // Keep polling inputs and rendering while the extra audio lead drains.
+        audioLead_ = std::max(UsbPcmLead, audioLead_ - 32u);
+    }
+    if (saveError) {
+        notice_ = saveError;
+        stopGameAudio();
+        page_ = Page::Pause;
+        pauseChoice_ = SaveCart;
+        redraw_ = true;
     }
 }
 
@@ -858,6 +911,12 @@ void App::poll(uint32_t now) {
     if (page_ == Page::Playing) {
         gameFrame(now);
         return;
+    }
+    if (checkpoint_.active()) {
+        if (const char *error = stepCheckpoint()) {
+            notice_ = error;
+            redraw_ = true;
+        }
     }
     const auto keys = input_.pressed();
     if (page_ == Page::Pause && !(input_.held() & Keypad::Menu)) releasedToResume_ = true;

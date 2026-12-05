@@ -1,4 +1,5 @@
 #include "retrogo/usb_pcm.hpp"
+#include "retrogo/core.h"
 #include <algorithm>
 #include <array>
 #include <cassert>
@@ -49,6 +50,51 @@ void jitteredCapture(unsigned frameIntervalNs) {
     // Outstanding audio stays bounded even when the host runs fast or slow.
     assert(written - uint64_t(received) * 128 / 125 <= UsbPcmLead + frame.size());
 }
+
+void checkpointCapture(unsigned packetIntervalNs) {
+    using namespace retrogo;
+    // Two checkpoints while Windows consumes an uninterrupted 16 kHz stream.
+    // A real sector write may block the foreground. USB IN still runs in IRQ.
+    constexpr unsigned costsMs[] = {2, 1, 84, 18, 123, 3, 151, 37, 2, 72};
+    constexpr unsigned steps = sizeof costsMs / sizeof costsMs[0];
+    usbPcmReset();
+    unsigned gameFrames = 0, produced = 0, received = 0, nextFrameMs = 0;
+    unsigned completed = 0, step = steps, target = UsbPcmLead;
+    std::array<int16_t, 280> frame;
+    std::array<int16_t, 16> packet;
+    auto emulate = [&] {
+        const unsigned end = uint64_t(++gameFrames) * 70224 / 256;
+        const unsigned count = end - produced;
+        for (unsigned i = 0; i < count; ++i) frame[i] = signal(produced + i);
+        assert(usbPcmSubmit(frame.data(), count) == count);
+        produced = end;
+    };
+    while (usbPcmNeedsFrame()) emulate();
+    uint64_t nextPacketNs = packetIntervalNs;
+    for (unsigned ms = 0; ms < 190000; ++ms) {
+        while (nextPacketNs <= uint64_t(ms) * 1000000) {
+            usbAudioFill(packet.data(), packet.size());
+            for (const auto sample : packet) assert(sample == reference(received++));
+            nextPacketNs += packetIntervalNs;
+        }
+        if (ms == 90000 || ms == 180000) step = 0;
+        if (ms < nextFrameMs) continue;
+        if (!usbPcmNeedsFrame(target)) continue;
+        emulate();
+        nextFrameMs = ms + 7;
+        if (step < steps) {
+            target = std::min(UsbPcmCheckpointLead, target + 64u);
+            if (usbPcmQueued() < UsbPcmCheckpointLead - RG_AUDIO_FRAME_CAPACITY) continue;
+            nextFrameMs += costsMs[step++];
+            if (step == steps) ++completed;
+        } else if (target > UsbPcmLead) {
+            target = std::max(UsbPcmLead, target - 32u);
+        }
+    }
+    assert(completed == 2);
+    assert(received > 3000000);
+    assert(usbPcmQueued() <= UsbPcmLead + frame.size());
+}
 }
 
 int main() {
@@ -86,12 +132,15 @@ int main() {
     usbPcmReset();
     silence();
     input.fill(-23456);
-    assert(usbPcmSubmit(input.data(), input.size()) == input.size());
+    unsigned buffered = 0;
+    while (const auto accepted = usbPcmSubmit(input.data(), input.size())) buffered += accepted;
+    assert(buffered >= UsbPcmCheckpointLead + RG_AUDIO_FRAME_CAPACITY);
     assert(usbPcmSubmit(input.data(), 10) == 0);
     usbAudioFill(packet.data(), packet.size());
     for (auto v : packet) assert(v == -23456);
     // Deliberately starve the device, then restart with a different value.
-    for (unsigned i = 0; i < 128; ++i) usbAudioFill(packet.data(), packet.size());
+    for (unsigned i = 0; i < buffered / packet.size() + 1; ++i)
+        usbAudioFill(packet.data(), packet.size());
     silence();
     input.fill(32100);
     assert(usbPcmSubmit(input.data(), UsbPcmLead - 32) == UsbPcmLead - 32);
@@ -101,5 +150,7 @@ int main() {
     for (auto v : packet) assert(v == 32100);
     jitteredCapture(997000);
     jitteredCapture(1003000);
-    puts("USB PCM: exact interpolation, pause, overflow, underrun and 60 s of jittered host pacing passed");
+    checkpointCapture(997000);
+    checkpointCapture(1003000);
+    puts("USB PCM: interpolation, queue limits, host pacing and four buffered checkpoints passed");
 }

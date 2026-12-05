@@ -67,6 +67,12 @@ Cores with battery-backed SRAM load it when you open a game. Use **Save cartridg
 
 Hold the power button for two seconds to shut down from a game or menu. Retro-Go saves cartridge data and flushes storage before switching off.
 
+During play, the 90-second cartridge save captures a snapshot in RAM. The
+runtime checks the two existing save files, updates the older copy in small
+steps between frames and verifies the result. It temporarily queues extra
+game audio for flash writes. This also applies when a game uses cartridge
+RAM as scratch space while its title screen is running.
+
 ### Game sound over USB
 
 While playing, press **AUTO RANGE** to lower the game volume or **HOLD SAVE**

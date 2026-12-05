@@ -1,6 +1,7 @@
 #pragma once
 #include "retrogo/core.h"
 #include "retrogo/media.hpp"
+#include "openosc/update/crc32.hpp"
 
 namespace retrogo {
 enum class SaveStatus { Ok, Empty, Damaged, NoSpace, Io };
@@ -11,6 +12,7 @@ public:
     SaveStatus write(const void *data, uint32_t bytes) const;
 
 private:
+    friend class SaveCheckpoint;
     struct Record {
         uint32_t magic, generation, payload, crc, guard;
     };
@@ -23,5 +25,33 @@ private:
     const char *id_;
     uint32_t identity_;
     const char *kind_;
+};
+
+// Incremental writer for periodic SRAM snapshots. Each step returns to the
+// game between I/O operations; data must stay immutable until completion.
+class SaveCheckpoint {
+public:
+    void start(const SavePair &pair, const void *data, uint32_t bytes, uint32_t crc);
+    bool active() const { return phase_ != Phase::Idle; }
+    SaveStatus step();
+    SaveStatus cancel();
+
+private:
+    enum class Phase { Idle, InspectOpen, InspectData, Select, Open, Invalidate,
+        SyncInvalid, Compare, Write, Truncate, SyncPayload, Publish, Close };
+    SaveStatus completeInspection(SaveStatus result);
+    SaveStatus finish(SaveStatus result);
+    SaveStatus inspectChunk();
+    static constexpr unsigned Block = 512; // FAT logical sector minimum
+    SavePair pair_{nullptr, nullptr, 0, nullptr};
+    SavePair::Entry entries_[2]{};
+    SavePair::Record publication_{};
+    FIL file_{};
+    openosc::Crc32 crc_;
+    const uint8_t *data_ = nullptr;
+    uint32_t bytes_ = 0, contents_ = 0, pos_ = 0, originalBytes_ = 0;
+    unsigned slot_ = 0, chunk_ = 0;
+    Phase phase_ = Phase::Idle;
+    bool open_ = false, verifying_ = false;
 };
 }

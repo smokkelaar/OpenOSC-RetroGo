@@ -4,6 +4,7 @@
 #include "openosc/update/crc32.hpp"
 #include <cstdio>
 #include <cstring>
+#include <algorithm>
 
 namespace retrogo {
 namespace {
@@ -122,5 +123,159 @@ SaveStatus SavePair::write(const void *data, uint32_t bytes) const {
     const auto readback = inspect(current ^ 1u, nullptr, RG_SNAPSHOT_CAPACITY);
     return readback.status == SaveStatus::Ok && readback.header.generation == publication.generation
            ? SaveStatus::Ok : SaveStatus::Io;
+}
+
+void SaveCheckpoint::start(const SavePair &pair, const void *data, uint32_t bytes, uint32_t crc) {
+    if (active()) return; // The current immutable snapshot is still in use.
+    pair_ = pair;
+    data_ = static_cast<const uint8_t *>(data);
+    bytes_ = bytes;
+    contents_ = crc;
+    entries_[0] = entries_[1] = {};
+    verifying_ = false;
+    slot_ = 0;
+    phase_ = Phase::InspectOpen;
+}
+
+SaveStatus SaveCheckpoint::finish(SaveStatus result) {
+    if (open_ && f_close(&file_) != FR_OK) result = SaveStatus::Io;
+    open_ = false;
+    phase_ = Phase::Idle;
+    return result;
+}
+
+SaveStatus SaveCheckpoint::cancel() { return finish(SaveStatus::Ok); }
+
+SaveStatus SaveCheckpoint::completeInspection(SaveStatus result) {
+    if (open_ && f_close(&file_) != FR_OK) result = SaveStatus::Io;
+    open_ = false;
+    if (verifying_) {
+        const auto &h = entries_[slot_].header;
+        const bool same = h.generation == publication_.generation && h.crc == contents_ && h.payload == bytes_;
+        return finish(result == SaveStatus::Ok && same ? SaveStatus::Ok : SaveStatus::Io);
+    }
+    if (result == SaveStatus::Io) return finish(result);
+    entries_[slot_].status = result;
+    if (slot_ == 0) { slot_ = 1; phase_ = Phase::InspectOpen; }
+    else phase_ = Phase::Select;
+    return SaveStatus::Ok;
+}
+
+SaveStatus SaveCheckpoint::inspectChunk() {
+    auto &record = entries_[slot_].header;
+    UINT got = 0;
+    if (phase_ == Phase::InspectOpen) {
+        char path[PathSize];
+        pair_.path(slot_, path);
+        const auto r = f_open(&file_, path, FA_READ);
+        if (r != FR_OK) return completeInspection(r == FR_NO_FILE ? SaveStatus::Empty : SaveStatus::Io);
+        open_ = true;
+        if (f_read(&file_, &record, sizeof record, &got) != FR_OK) return completeInspection(SaveStatus::Io);
+        if (got != sizeof record || record.magic != SavePair::Magic || !record.payload ||
+            record.payload > RG_SNAPSHOT_CAPACITY || f_size(&file_) != sizeof record + record.payload ||
+            record.guard != openosc::Crc32::compute(&record, sizeof record - sizeof record.guard))
+            return completeInspection(SaveStatus::Damaged);
+        pos_ = 0;
+        crc_ = {};
+        phase_ = Phase::InspectData;
+    } else {
+        uint8_t buffer[2048];
+        const auto count = std::min<uint32_t>(sizeof buffer, record.payload - pos_);
+        if (f_read(&file_, buffer, count, &got) != FR_OK || got != count) return completeInspection(SaveStatus::Io);
+        crc_.update(buffer, count);
+        pos_ += count;
+        if (pos_ == record.payload)
+            return completeInspection(crc_.value() == record.crc ? SaveStatus::Ok : SaveStatus::Damaged);
+    }
+    return SaveStatus::Ok;
+}
+
+SaveStatus SaveCheckpoint::step() {
+    if (!active()) return SaveStatus::Ok;
+    if (!data_ || !bytes_ || bytes_ > RG_SNAPSHOT_CAPACITY) return finish(SaveStatus::Damaged);
+    switch (phase_) {
+    case Phase::InspectOpen: case Phase::InspectData: return inspectChunk();
+    case Phase::Select: {
+        const auto latest = SavePair::newest(entries_);
+        const auto &last = entries_[latest];
+        const bool valid = last.status == SaveStatus::Ok;
+        if (valid && last.header.crc == contents_ && last.header.payload == bytes_) return finish(SaveStatus::Ok);
+        slot_ = latest ^ 1u;
+        publication_ = {SavePair::Magic, valid ? last.header.generation + 1u : 1u, bytes_, contents_, 0};
+        publication_.guard = openosc::Crc32::compute(&publication_, sizeof publication_ - sizeof publication_.guard);
+        phase_ = Phase::Open;
+        break;
+    }
+    case Phase::Open: {
+        char path[PathSize];
+        pair_.path(slot_, path);
+        const auto result = f_open(&file_, path, FA_READ | FA_WRITE | FA_OPEN_ALWAYS);
+        if (result != FR_OK) return finish(result == FR_DENIED ? SaveStatus::NoSpace : SaveStatus::Io);
+        open_ = true;
+        originalBytes_ = f_size(&file_);
+        phase_ = Phase::Invalidate;
+        break;
+    }
+    case Phase::Invalidate: {
+        const SavePair::Record invalid{};
+        const auto s = append(file_, &invalid, sizeof invalid);
+        if (s != SaveStatus::Ok) return finish(s);
+        phase_ = Phase::SyncInvalid;
+        break;
+    }
+    case Phase::SyncInvalid:
+        if (f_sync(&file_) != FR_OK) return finish(SaveStatus::Io);
+        pos_ = 0;
+        phase_ = Phase::Compare;
+        break;
+    case Phase::Compare: {
+        if (pos_ == bytes_) { phase_ = Phase::Truncate; break; }
+        const uint32_t offset = sizeof publication_ + pos_;
+        chunk_ = std::min<uint32_t>(Block - offset % Block, bytes_ - pos_);
+        if (f_tell(&file_) != offset) return finish(SaveStatus::Io);
+        if (offset + chunk_ <= originalBytes_) {
+            uint8_t buffer[Block];
+            UINT got;
+            if (f_read(&file_, buffer, chunk_, &got) != FR_OK || got != chunk_) return finish(SaveStatus::Io);
+            if (!std::memcmp(data_ + pos_, buffer, chunk_)) { pos_ += chunk_; break; }
+        }
+        phase_ = Phase::Write;
+        break;
+    }
+    case Phase::Write: {
+        const auto offset = sizeof publication_ + pos_;
+        if (f_tell(&file_) != offset && f_lseek(&file_, offset) != FR_OK) return finish(SaveStatus::Io);
+        const auto s = append(file_, data_ + pos_, chunk_);
+        if (s != SaveStatus::Ok) return finish(s);
+        pos_ += chunk_;
+        phase_ = Phase::Compare;
+        break;
+    }
+    case Phase::Truncate:
+        if (f_size(&file_) > f_tell(&file_) && f_truncate(&file_) != FR_OK) return finish(SaveStatus::Io);
+        phase_ = Phase::SyncPayload;
+        break;
+    case Phase::SyncPayload:
+        if (f_sync(&file_) != FR_OK) return finish(SaveStatus::Io);
+        phase_ = Phase::Publish;
+        break;
+    case Phase::Publish: {
+        if (f_lseek(&file_, 0) != FR_OK) return finish(SaveStatus::Io);
+        const auto s = append(file_, &publication_, sizeof publication_);
+        if (s != SaveStatus::Ok) return finish(s);
+        phase_ = Phase::Close;
+        break;
+    }
+    case Phase::Close: {
+        const auto result = f_close(&file_);
+        open_ = false;
+        if (result != FR_OK) return finish(SaveStatus::Io);
+        verifying_ = true;
+        phase_ = Phase::InspectOpen;
+        break;
+    }
+    case Phase::Idle: break;
+    }
+    return SaveStatus::Ok;
 }
 }

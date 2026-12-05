@@ -153,6 +153,10 @@ $(BUILD)/tests/ffunicode.o: $(OPENOSC)/vendor/fatfs/ffunicode.c $(GEN)/ffconf.h
 	@mkdir -p $(@D)
 	$(HOST_CC) -O2 $(HOST_INCLUDES) -c $< -o $@
 
+$(BUILD)/tests/checkpoint: tests/checkpoint_host.cpp src/saves.cpp $(OPENOSC)/src/update/crc32.cpp \
+                           $(BUILD)/tests/ff.o $(BUILD)/tests/ffunicode.o include/retrogo/saves.hpp
+	$(HOST_CXX) -std=c++17 -O2 $(HOST_INCLUDES) $(filter %.cpp %.o,$^) -o $@
+
 $(BUILD)/tests/runtime: tests/runtime_host.cpp src/module_format.cpp src/saves.cpp src/media.cpp \
                       src/controls.cpp src/draw.cpp tests/support/memory_fat.cpp $(OPENOSC)/src/update/crc32.cpp \
                       $(BUILD)/tests/ff.o $(BUILD)/tests/ffunicode.o $(wildcard include/retrogo/*) tests/support/memory_fat.hpp
@@ -182,10 +186,11 @@ test-roms:
 	$(PYTHON) tests/make_test_rom.py $(BUILD)/test-roms
 	$(PYTHON) tests/make_module_roms.py $(BUILD)/test-roms
 
-runtime-check: runtime test-roms $(BUILD)/tests/core $(BUILD)/tests/runtime $(BUILD)/tests/usb-class $(BUILD)/tests/game-volume \
+runtime-check: runtime test-roms $(BUILD)/tests/core $(BUILD)/tests/runtime $(BUILD)/tests/usb-class $(BUILD)/tests/game-volume $(BUILD)/tests/checkpoint \
                $(addprefix $(BUILD)/tests/,a2600 a7800 cpc fceumm gw md msx nes pce sms tama tgbdual videopac wsv)
 	$(BUILD)/tests/usb-class
 	$(BUILD)/tests/game-volume
+	$(BUILD)/tests/checkpoint
 	$(BUILD)/tests/runtime $(CORE_PACKAGES)
 	$(BUILD)/tests/core "$(BUILD)/test-roms/Pixel Lab DMG.gb"
 	$(BUILD)/tests/core "$(BUILD)/test-roms/Pixel Lab Color.gbc"

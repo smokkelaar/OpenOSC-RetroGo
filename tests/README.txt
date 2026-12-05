@@ -60,5 +60,27 @@ game frames, pause/resume, a full ring and starvation. Two additional
 30-second runs use host clocks differing by ±0.3% and repeated 48 ms
 emulation stalls. Every captured sample is compared with the uninterrupted
 reference and the buffered lead is checked for drift.
+Two further 190-second runs switch between the ordinary audio queue target
+and the higher target used during a cartridge save. Each run simulates two
+saves with foreground stalls of up to 151 ms and compares every USB sample
+against the uninterrupted sequence.
 
     c++ -std=c++17 -O2 -Iinclude -I../OpenOSC-src/include tests/usb_pcm_test.cpp src/usb_pcm.cpp -o /tmp/rg-usb-pcm && /tmp/rg-usb-pcm
+
+Incremental cartridge saves
+---------------------------
+    make OPENOSC=../OpenOSC-src build/tests/checkpoint && build/tests/checkpoint
+
+The test runs the production save code and FatFs on an 8 MiB RAM disk with
+512-byte and 4096-byte logical sectors. It remounts after every completed
+sector write during creation, replacement, growth and truncation. Once a
+valid generation exists, a restart must recover the previous or the complete
+new snapshot. It also checks manual saving after every cancellation point,
+detects silent payload corruption and counts writes to unchanged regions.
+
+For two preallocated slots of the same size, an additional model interrupts
+the 4 KiB flash erase and each 256-byte programming step. This models the
+common case of updating an existing game's battery save. Allocation or
+resizing also changes shared FAT metadata. Power loss during a physical
+erase of that metadata can prevent access to either slot. The logical-sector
+restart tests assume an individual sector write has completed.

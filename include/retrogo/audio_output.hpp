@@ -3,7 +3,7 @@
 
 namespace retrogo {
 inline constexpr unsigned AudioSampleRate = 16384;
-inline constexpr unsigned AudioQueueCapacity = 2048;
+inline constexpr unsigned AudioQueueCapacity = 4096;
 inline constexpr unsigned AudioPrebufferSamples = 512;
 
 // Explicit opt-in only. ZT703S: mono PCM through the generator jack (DAC2/PA6),
