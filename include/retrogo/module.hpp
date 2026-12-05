@@ -20,7 +20,7 @@ public:
     void setVideoMode(RgVideoMode mode) { video_ = mode; }
     const RgVideoMode &videoMode() const { return video_; }
     RgResult open(const RgHostV3 &host, uint32_t bytes) const;
-    RgResult run(uint32_t buttons, const uint16_t **pixels) const;
+    RgResult run(uint32_t buttons, const uint16_t **pixels, RgAudioFrame *audio) const;
     uint32_t save(RgSaveKind kind, void *out, uint32_t capacity) const;
     RgResult restore(RgSaveKind kind, const void *data, uint32_t size) const;
     bool snapshots() const { return header_.entry[RG_SAVE] && header_.entry[RG_LOAD]; }

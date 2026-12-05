@@ -9,7 +9,9 @@ extern "C" {
 
 /* Cortex-M7 Thumb-2, AAPCS32 hard float, little-endian. Only the host owns peripherals. */
 #define RG_CORE_FORMAT 1u
-#define RG_CORE_ABI 3u
+#define RG_CORE_ABI 4u
+#define RG_AUDIO_RATE 16384u
+#define RG_AUDIO_FRAME_CAPACITY 280u
 #define RG_CORE_BASE 0x24080000u
 #define RG_CORE_CAPACITY 0x80000u
 #define RG_SNAPSHOT_CAPACITY (192u * 1024u)
@@ -77,6 +79,15 @@ typedef struct {
 
 typedef enum RgResult (*RgOpen)(const RgHost *host, uint32_t rom_size);
 typedef enum RgResult (*RgRun)(uint32_t buttons, const uint16_t **rgb565);
+/* ABI 4 uses a third rg_run argument. The host can pass NULL to mute.
+ * The core writes at most capacity signed mono samples at RG_AUDIO_RATE and
+ * returns their count in frames. The buffer belongs to the host for this call. */
+typedef struct {
+    int16_t *samples;
+    uint32_t capacity;
+    uint32_t frames;
+} RgAudioFrame;
+typedef enum RgResult (*RgRunV4)(uint32_t buttons, const uint16_t **rgb565, RgAudioFrame *audio);
 typedef uint32_t (*RgSave)(enum RgSaveKind kind, void *out, uint32_t capacity);
 typedef enum RgResult (*RgLoad)(enum RgSaveKind kind, const void *data, uint32_t size);
 

@@ -115,6 +115,7 @@ static inline void ioreg_write(byte r, byte b)
 		REG(r) = b;
 		break;
 	case RI_DIV:
+		sound_div_reset();
 		REG(r) = 0;
 		break;
 	case RI_LCDC:

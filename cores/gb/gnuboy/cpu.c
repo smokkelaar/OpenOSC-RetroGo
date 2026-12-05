@@ -245,12 +245,6 @@ static inline void lcdc_advance(int cycles)
 	if (lcd.cycles <= 0) lcd_emulate();
 }
 
-/* cnt - time to emulate, expressed in double-speed cycles */
-static inline void sound_advance(int cycles)
-{
-	snd.cycles += cycles;
-}
-
 /* cpu_emulate()
 	Emulate CPU for time no less than specified
 
@@ -763,6 +757,7 @@ _skip:
 	remaining -= elapsedNow;
 	count += clen;
 	elapsed += elapsedNow;
+	sound_advance(elapsedNow);
 
 	/* Flush counters at speed switches and before timed hardware events. */
 	if (lcd.cycles <= elapsed || remaining <= 0 || speed != cpu.speed || count >= 8)
@@ -770,7 +765,6 @@ _skip:
 		timer_advance(count);
 		serial_advance(count);
 		lcdc_advance(elapsed);
-		sound_advance(elapsed);
 		count = elapsed = 0;
 	}
 

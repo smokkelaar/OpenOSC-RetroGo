@@ -29,3 +29,21 @@ the ARM handoff, install through Recovery, measure real Flash programming,
 verify LCD/key electrical behaviour, test game compatibility, or certify the
 NET measurements. The upstream runtime/FAT/full-installer harness was absent
 from this checkout; these tests do not claim to replace it.
+
+Game Boy sound
+--------------
+Run from the Retro-Go checkout. The first two commands build native tests in
+a temporary directory. They exercise the core mixer and the generator output
+queue independently. Neither uses a connected instrument.
+
+    cc -std=c11 -O2 -Icores/gb/gnuboy tests/gb_apu_host.c cores/gb/gnuboy/sound.c -lm -o /tmp/rg-apu && /tmp/rg-apu
+    c++ -std=c++17 -O2 -DRETROGO_AUDIO_TEST -Iinclude tests/audio_output_test.cpp src/audio_output.cpp -o /tmp/rg-output && /tmp/rg-output
+
+For an integration run, supply your own ROM path (repeat --rom for more).
+The harness runs the actual emulator and checks the sample count, variation
+in the soundtrack, mute/resume and restoring a saved game state.
+
+    python tests/gb_audio_host.py --rom /path/to/game.gb
+
+These are software tests. Listening through an AC-coupled line input on a
+ZT703S also checks the physical generator output and speaker connection.

@@ -38,6 +38,7 @@ public:
     static uint32_t now();
     void begin(uint32_t numerator, uint32_t denominator);
     bool due() const;
+    bool nextFrameDue() const;
     void advance();
 private:
     uint32_t deadline_ = 0, whole_ = 0, fraction_ = 0, denominator_ = 1, carry_ = 0;

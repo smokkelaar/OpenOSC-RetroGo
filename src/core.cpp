@@ -70,10 +70,13 @@ RgResult Core::open(const RgHostV3 &host, uint32_t bytes) const {
     if (bytes > header_.max_rom_size) return RG_UNSUPPORTED_ROM;
     return address<RgOpen>(header_.entry[RG_OPEN])(&host.base, bytes);
 }
-RgResult Core::run(uint32_t buttons, const uint16_t **pixels) const {
+RgResult Core::run(uint32_t buttons, const uint16_t **pixels, RgAudioFrame *audio) const {
     *pixels = nullptr;
+    if (audio) audio->frames = 0;
     if (!header_.entry[RG_RUN]) return RG_BAD_ROM;
-    const auto result = address<RgRun>(header_.entry[RG_RUN])(buttons, pixels);
+    const auto entry = header_.entry[RG_RUN];
+    const auto result = header_.abi >= 4 ? address<RgRunV4>(entry)(buttons, pixels, audio)
+                                        : address<RgRun>(entry)(buttons, pixels);
     if (result != RG_OK) return result;
     const auto start = reinterpret_cast<uintptr_t>(*pixels);
     const size_t bytes = size_t(video_.width) * video_.height * sizeof(uint16_t);

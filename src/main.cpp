@@ -1,3 +1,4 @@
+#include "retrogo/audio_output.hpp"
 #include "retrogo/controls.hpp"
 #include "retrogo/media.hpp"
 #include "retrogo/module.hpp"
@@ -28,6 +29,7 @@ namespace {
 using namespace openosc;
 
 constexpr uint32_t Accept = Keypad::Menu | Keypad::F1;
+static_assert(RG_AUDIO_RATE == AudioSampleRate);
 static_assert(Keypad::Mode == (1u << RG_MODE_KEY) && Keypad::HoldSave == (1u << RG_HOLD_KEY) &&
               Keypad::AutoRange == (1u << RG_AUTO_KEY) && Keypad::Relative == Input::Power);
 
@@ -116,7 +118,7 @@ private:
     enum class Page { Library, Cores, Playing, Pause, Controls, Capture, Confirm, Settings, Brightness, CpuClock };
     enum class Exit { None, Close, Restart, PowerOff };
     enum PauseAction { Resume, Mapping, Settings, SaveCart, SaveState, LoadState, Close, Restart, PauseCount };
-    enum Setting { Brightness, CpuClock, SettingCount };
+    enum Setting { Brightness, CpuClock, GeneratorAudio, SettingCount };
     static constexpr const char *PauseLabels[PauseCount] = {
         "Resume", "Controls / Button mapping", "Settings", "Save cartridge", "Save state", "Load state",
         "Close game", "Back to OpenOSC"
@@ -176,6 +178,8 @@ private:
     const char *notice_ = "";
     uint32_t autosave_ = 0, resumeKeys_ = 0, gameEdges_ = 0;
     bool ready_ = false, redraw_ = true, releasedToResume_ = true;
+    bool audioEnabled_ = false, audioPlaying_ = false, skippedVideo_ = false;
+    int16_t samples_[RG_AUDIO_FRAME_CAPACITY]{};
     Exit pendingExit_ = Exit::None;
 };
 
@@ -234,6 +238,10 @@ void App::settingsView(View &view) {
     if (active < RunModeCount)
         std::snprintf(frequency, sizeof(frequency), "%u MHz", unsigned(RunModes[active].coreHz / 1000000u));
     view.row(CpuClock, "CPU clock", frequency, settingChoice_ == CpuClock);
+#if OPENOSC_BOARD == 703
+    view.row(GeneratorAudio, "Generator audio", audioEnabled_ ? "On" : "Off",
+             settingChoice_ == GeneratorAudio);
+#endif
     view.footer("MENU Select   F2 Back", notice_);
 }
 
@@ -283,6 +291,9 @@ void App::render() {
     case Page::Cores:
         view.start("Choose emulator", romName_);
         view.row(0, chosen_.id, "", true);
+#if OPENOSC_BOARD == 703
+        view.row(1, "Generator audio", chosen_.abi >= 4 ? "Available" : "Silent", false);
+#endif
         view.footer("UP/DOWN Core  MENU Play  F2 Back  F3 Controls", notice_);
         break;
     case Page::Pause:
@@ -414,7 +425,18 @@ void App::launch() {
 }
 
 void App::resume() {
+    if (audioEnabled_ && core_.info().abi >= 4) {
+        audioPlaying_ = audioStart();
+        if (!audioPlaying_) {
+            audioEnabled_ = false;
+            notice_ = "Generator audio could not start.";
+            page_ = Page::Pause;
+            redraw_ = true;
+            return;
+        }
+    }
     resumeKeys_ = input_.held();
+    skippedVideo_ = false;
     gameEdges_ = 0;
     page_ = Page::Playing;
     profile::resumed();
@@ -423,6 +445,8 @@ void App::resume() {
 }
 
 void App::finish(Exit exit, bool preserve) {
+    audioStop();
+    audioPlaying_ = false;
     redraw_ = true;
     if (preserve) {
         if (const auto message = save(RG_SRAM, true)) {
@@ -551,11 +575,22 @@ void App::settingsKeys(uint32_t keys) {
         page_ = menuParent_;
         return;
     }
+#if OPENOSC_BOARD == 703
     step(settingChoice_, SettingCount, keys);
+#else
+    step(settingChoice_, GeneratorAudio, keys);
+#endif
     if (!(keys & Accept)) return;
     if (settingChoice_ == Brightness) {
         brightnessPreview_ = brightness_;
         page_ = Page::Brightness;
+    } else if (settingChoice_ == GeneratorAudio) {
+        if (menuParent_ == Page::Pause && core_.info().abi < 4) {
+            notice_ = "Select the updated gb emulator for audio.";
+            return;
+        }
+        audioEnabled_ = !audioEnabled_;
+        notice_ = audioEnabled_ ? "Use gb with an active speaker line input." : "Generator audio off.";
     } else {
         const auto active = ClockControl::activeMode();
         clockChoice_ = 0;
@@ -671,6 +706,8 @@ void App::controls(uint32_t keys) {
 
 void App::gameFrame(uint32_t now) {
     if (input_.menuLong(now) && !(resumeKeys_ & Keypad::Menu)) {
+        audioStop();
+        audioPlaying_ = false;
         page_ = Page::Pause;
         pauseChoice_ = Resume;
         releasedToResume_ = false;
@@ -683,7 +720,9 @@ void App::gameFrame(uint32_t now) {
     if (!clock_.due()) return;
     const uint16_t *pixels = nullptr;
     const uint32_t start = profile::counter();
-    const auto status = core_.run(translate(bindings_, (input_.held() | gameEdges_) & ~resumeKeys_), &pixels);
+    RgAudioFrame audio{samples_, RG_AUDIO_FRAME_CAPACITY, 0};
+    const auto status = core_.run(translate(bindings_, (input_.held() | gameEdges_) & ~resumeKeys_),
+                                  &pixels, audioPlaying_ ? &audio : nullptr);
     gameEdges_ = 0;
     if (status != RG_OK) {
         notice_ = describe(status);
@@ -691,10 +730,16 @@ void App::gameFrame(uint32_t now) {
         redraw_ = true;
         return;
     }
+    if (audioPlaying_ && audio.frames <= RG_AUDIO_FRAME_CAPACITY)
+        audioSubmit(samples_, audio.frames);
     const uint32_t emulated = profile::counter();
-    auto *back = video_.back();
-    scaler_.draw(back, pixels);
-    video_.present();
+    // A slow ROM bank read can put emulation an entire frame behind. Give
+    // audio one frame to catch up without waiting for another LCD refresh.
+    skippedVideo_ = audioPlaying_ && !skippedVideo_ && clock_.nextFrameDue();
+    if (!skippedVideo_) {
+        scaler_.draw(video_.back(), pixels);
+        video_.present();
+    }
     const uint32_t presented = profile::counter();
     profile::frame(start, emulated, presented);
     if (profile::needsCopyBenchmark())
@@ -704,6 +749,8 @@ void App::gameFrame(uint32_t now) {
         autosave_ = now;
         if (const auto message = save(RG_SRAM, true)) {
             notice_ = message;
+            audioStop();
+            audioPlaying_ = false;
             page_ = Page::Pause;
             pauseChoice_ = SaveCart;
             redraw_ = true;

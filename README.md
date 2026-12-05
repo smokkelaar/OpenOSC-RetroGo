@@ -67,7 +67,20 @@ Cores with battery-backed SRAM load it when you open a game. Use **Save cartridg
 
 Hold the power button for two seconds to shut down from a game or menu. Retro-Go saves cartridge data and flushes storage before switching off.
 
-Audio output is disabled.
+On the ZT703S, the updated `gb` core plays Game Boy audio in mono through
+the signal generator port on the side. Install the matching combined firmware
+and `gb.rgc` together. Existing cartridge saves stay with the same core ID.
+In the game library press F2, select **Generator audio** and press MENU to
+switch it on. Choose **gb** when starting the game. You can also reach this
+setting by holding MENU during a game and choosing **Settings**. The output
+is off on power-up and pauses with the game. Other cores, including
+`tgbdual`, play silently.
+
+Use the signal generator output and its ground with the **AC-coupled line
+input** of a powered speaker. If using a cable adapter for a DC-coupled input,
+insert a DC-blocking capacitor in the signal lead. Begin with the speaker
+volume low. Disconnect measuring leads while using the audio cable, as the
+generator ground is shared with the scope inputs.
 
 ## Build locally
 

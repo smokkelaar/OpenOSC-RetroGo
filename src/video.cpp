@@ -48,6 +48,7 @@ bool FrameClock::initialize() {
 void FrameClock::stop() { TIM2->CR1 &= ~TIM_CR1_CEN; }
 uint32_t FrameClock::now() { return TIM2->CNT; }
 bool FrameClock::due() const { return int32_t(now() - deadline_) >= 0; }
+bool FrameClock::nextFrameDue() const { return int32_t(now() - (deadline_ + whole_)) >= 0; }
 
 void FrameClock::begin(uint32_t numerator, uint32_t denominator) {
     whole_ = numerator / denominator;

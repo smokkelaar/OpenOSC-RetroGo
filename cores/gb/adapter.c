@@ -112,19 +112,22 @@ enum RgResult rg_open(const RgHost *services, uint32_t bytes)
     rom.name[16] = 0;
     rom.checksum = h[0x14e] | (h[0x14f] << 8);
 
+    /* lcd_reset derives its scanline destination from fb immediately. */
+    fb = (struct fb){ .ptr = (byte *)pixels, .w = GB_WIDTH, .h = GB_HEIGHT,
+                      .pitch = GB_WIDTH * sizeof(uint16_t), .format = GB_PIXEL_565_LE, .enabled = 1 };
     hw_reset();
     lcd_reset();
     cpu_reset();
     mbc_reset();
     sound_reset();
     pal_set_dmg(0);
-    fb = (struct fb){ .ptr = (byte *)pixels, .w = GB_WIDTH, .h = GB_HEIGHT,
-                      .pitch = GB_WIDTH * sizeof(uint16_t), .format = GB_PIXEL_565_LE, .enabled = 1 };
     return rom_error ? RG_ROM_IO : RG_OK;
 }
 
-enum RgResult rg_run(uint32_t buttons, const uint16_t **frame)
+enum RgResult rg_run(uint32_t buttons, const uint16_t **frame, RgAudioFrame *audio)
 {
+    if (audio) audio->frames = 0;
+    sound_begin(audio ? audio->samples : NULL, audio ? audio->capacity : 0);
     static const byte translate[] = {
         PAD_UP, PAD_DOWN, PAD_LEFT, PAD_RIGHT, PAD_A, PAD_B, PAD_START, PAD_SELECT
     };
@@ -137,6 +140,8 @@ enum RgResult rg_run(uint32_t buttons, const uint16_t **frame)
     }
     const int requested = FrameCycles - phase;
     const int cycles = cpu_emulate(requested);
+    const uint32_t audio_frames = sound_end();
+    if (audio) audio->frames = audio_frames;
     if (rom_error) return RG_ROM_IO;
     if (cycles < 0) return RG_BAD_ROM;
     phase = cycles - requested;
@@ -222,6 +227,7 @@ enum RgResult rg_load(enum RgSaveKind kind, const void *data, uint32_t size)
         mbc.enableram = s->ram_enabled;
         memcpy(ram.hi, s->hi, sizeof(ram.hi));
         memcpy(ram.ibank, s->wram, sizeof(ram.ibank));
+        sound_restore();
         pal_dirty();
         mem_updatemap();
     }
