@@ -7,7 +7,8 @@ play through the PC speakers.
 
 Native playback (persistent; no monitoring app required)
 ------------------------------------------------------
-1. Connect the scope over USB, enter Retro-Go and select USB audio.
+1. Connect the scope over USB and hold F4 at power-on to enter Retro-Go.
+   At the default 200 MHz clock the USB audio input appears automatically.
 2. Open Windows Control Panel > Hardware and Sound > Sound > Recording.
 3. Open Properties for the recording device whose hardware name is
    "Zoyi RetroGo Audio". Do not select the PC microphone.
