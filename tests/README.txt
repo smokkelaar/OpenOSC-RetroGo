@@ -92,3 +92,12 @@ common case of updating an existing game's battery save. Allocation or
 resizing also changes shared FAT metadata. Power loss during a physical
 erase of that metadata can prevent access to either slot. The logical-sector
 restart tests assume an individual sector write has completed.
+
+Save-state history and automatic snapshots
+------------------------------------------
+The checkpoint test also exercises selection and deletion by generation,
+stale selections, space reclaimed after deletion, independent manual and
+automatic histories, a full disk and interrupted full-snapshot writes.
+The timer test covers play time across pauses, tick wrap and intervals.
+
+    make OPENOSC=../OpenOSC-src build/tests/auto-state-timer && build/tests/auto-state-timer

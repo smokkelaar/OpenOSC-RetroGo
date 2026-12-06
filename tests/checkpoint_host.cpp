@@ -61,9 +61,10 @@ void expect(const Bytes &expected) {
     SaveStatus status;
     assert(load(status) == expected && status == SaveStatus::Ok);
 }
-unsigned run(const Bytes &next, SaveStatus expected = SaveStatus::Ok) {
+unsigned run(const Bytes &next, SaveStatus expected = SaveStatus::Ok, const SavePair &target = pair,
+             SaveSlot preserve = SaveSlot::Automatic) {
     SaveCheckpoint task;
-    task.start(pair, next.data(), next.size(), crc(next));
+    task.start(target, next.data(), next.size(), crc(next), preserve);
     assert(task.active());
     unsigned steps = 0;
     auto status = SaveStatus::Ok;
@@ -151,11 +152,14 @@ LBA_t sectorAt(unsigned index, const char *path = targetPath) {
     assert(sector && f_close(&file) == FR_OK);
     return sector;
 }
-void checkStateVersions(unsigned sectorBytes) {
+void formatGameSaves(unsigned sectorBytes) {
     format(sectorBytes);
     for (const char *name : {"/openosc", "/openosc/games", retrogo::SavesPath,
                             "/openosc/games/saves/a", "/openosc/games/saves/b"})
         assert(f_mkdir(name) == FR_OK);
+}
+void checkStateVersions(unsigned sectorBytes) {
+    formatGameSaves(sectorBytes);
     const SavePair state(retrogo::SavesPath, "gb", 42, "state");
     const SavePair otherRom(retrogo::SavesPath, "gb", 43, "state");
     const Bytes first(12000, 0x11), second(13000, 0x22), third(14000, 0x33);
@@ -236,7 +240,129 @@ void checkStateVersions(unsigned sectorBytes) {
     // menu choice for the former contents still cannot open the repaired file.
     assert(versions[0].generation == savedSecond.generation && versions[0].slot == savedSecond.slot);
     assert(state.loadVersion(savedSecond, buffer.data(), buffer.size(), bytes) == SaveStatus::Damaged && !bytes);
+    assert(state.removeVersion(savedSecond) == SaveStatus::Damaged);
+    expectVersion(versions[0], first);
+    assert(state.removeVersion(versions[1]) == SaveStatus::Ok);
+    assert(state.removeVersion(versions[1]) == SaveStatus::Empty);
+    assert(state.versions(versions) == SaveStatus::Ok && versions[1].slot == SaveSlot::Automatic);
+    expectVersion(versions[0], first);
     std::printf("state generations %u B sectors: exact selection, isolation, interrupted writes, fallback and repair verified\n",
+                sectorBytes);
+}
+DWORD freeClusters() {
+    DWORD count = 0;
+    FATFS *mounted = nullptr;
+    assert(f_getfree("", &count, &mounted) == FR_OK && mounted == &fs);
+    return count;
+}
+
+void checkAutoStates(unsigned sectorBytes) {
+    formatGameSaves(sectorBytes);
+    const SavePair manual(retrogo::SavesPath, "gb", 42, "state");
+    const SavePair automatic(retrogo::SavesPath, "gb", 42, "auto");
+    const SavePair battery(retrogo::SavesPath, "gb", 42, "sram");
+    const SavePair otherGame(retrogo::SavesPath, "gb", 43, "auto");
+    Bytes first(83 * 1024);
+    for (size_t i = 0; i < first.size(); ++i) first[i] = uint8_t(i * 19 + (i >> 7));
+    auto latest = first, next = first;
+    latest[29748] ^= 0x99;
+    next[2980] ^= 0x55;
+    next.back() ^= 9;
+    const Bytes unrelated(530, 7);
+    for (const auto &unaffected : {manual, battery, otherGame})
+        assert(unaffected.write(unrelated.data(), unrelated.size()) == SaveStatus::Ok);
+    const auto initialFree = freeClusters();
+    run(first, SaveStatus::Ok, automatic);
+    run(latest, SaveStatus::Ok, automatic);
+    assert(freeClusters() + 2 * ((20 + first.size() + 4095) / 4096) == initialFree);
+    const auto before = disk;
+    writes.clear();
+    trace = true;
+    run(next, SaveStatus::Ok, automatic);
+    trace = false;
+    assert(!writes.empty());
+    const auto complete = disk;
+    Bytes readback(first.size());
+    uint32_t bytes;
+    disk = before;
+    for (const auto &write : writes) {
+        if (write.lba == Sync) continue;
+        remount();
+        assert(automatic.load(readback.data(), readback.size(), bytes) == SaveStatus::Ok);
+        assert(bytes == first.size() && (readback == latest || readback == next));
+        std::copy(write.data.begin(), write.data.end(), disk.begin() + size_t(write.lba) * sectorSize);
+    }
+    assert(disk == complete);
+    remount();
+    assert(automatic.load(readback.data(), readback.size(), bytes) == SaveStatus::Ok && readback == next);
+    assert(automatic.removeAll() == SaveStatus::Ok && automatic.removeAll() == SaveStatus::Ok);
+    assert(automatic.load(readback.data(), readback.size(), bytes) == SaveStatus::Empty);
+    assert(freeClusters() == initialFree);
+
+    // Resuming an older auto-save pins its physical data through publication,
+    // even if the next automatic save is interrupted between FatFs writes.
+    disk = before;
+    remount();
+    SaveVersion versions[2];
+    assert(automatic.versions(versions) == SaveStatus::Ok);
+    const auto selected = versions[1];
+    writes.clear();
+    trace = true;
+    run(next, SaveStatus::Ok, automatic, selected.slot);
+    trace = false;
+    disk = before;
+    for (const auto &write : writes) {
+        if (write.lba == Sync) continue;
+        remount();
+        assert(automatic.loadVersion(selected, readback.data(), readback.size(), bytes) == SaveStatus::Ok);
+        assert(bytes == first.size() && readback == first);
+        std::copy(write.data.begin(), write.data.end(), disk.begin() + size_t(write.lba) * sectorSize);
+    }
+    remount();
+    assert(automatic.versions(versions) == SaveStatus::Ok && versions[1].guard == selected.guard);
+    assert(versions[0].generation == 3 && versions[0].slot != selected.slot);
+    assert(automatic.load(readback.data(), readback.size(), bytes) == SaveStatus::Ok && readback == next);
+
+    // Both auto payloads damaged. Exact deletion refuses to remove damaged
+    // data, while the separate, explicitly confirmed whole-pair action works.
+    disk = complete;
+    remount();
+    assert(automatic.versions(versions) == SaveStatus::Ok);
+    for (const char *name : {"/openosc/games/saves/a/gb-0000002A.auto", "/openosc/games/saves/b/gb-0000002A.auto"})
+        disk[size_t(sectorAt(1, name)) * sectorSize + 42] ^= 0x42;
+    remount();
+    assert(automatic.removeVersion(versions[0]) == SaveStatus::Damaged);
+    assert(automatic.versions(versions) == SaveStatus::Damaged);
+    assert(automatic.removeAll() == SaveStatus::Ok && freeClusters() == initialFree);
+    for (const auto &unaffected : {manual, battery, otherGame}) {
+        assert(unaffected.load(readback.data(), readback.size(), bytes) == SaveStatus::Ok && bytes == unrelated.size());
+        assert(std::equal(unrelated.begin(), unrelated.end(), readback.begin()));
+    }
+
+    // A foreign directory at a reserved filename is left alone. Removing the
+    // other slot still releases it; after resolution an idempotent retry works.
+    disk = complete;
+    remount();
+    const char *pathA = "/openosc/games/saves/a/gb-0000002A.auto";
+    assert(f_unlink(pathA) == FR_OK && f_mkdir(pathA) == FR_OK);
+    assert(automatic.removeAll() == SaveStatus::Io);
+    FILINFO info{};
+    assert(f_stat(pathA, &info) == FR_OK && (info.fattrib & AM_DIR));
+    assert(f_stat("/openosc/games/saves/b/gb-0000002A.auto", &info) == FR_NO_FILE);
+    assert(f_unlink(pathA) == FR_OK && automatic.removeAll() == SaveStatus::Ok);
+
+    // At low free space the first attempt to allocate a second recovery
+    // snapshot must report the shortage and leave the first one readable.
+    run(first, SaveStatus::Ok, automatic);
+    FIL filler{};
+    assert(f_open(&filler, "/full.bin", FA_CREATE_ALWAYS | FA_WRITE) == FR_OK);
+    const FSIZE_t fillBytes = FSIZE_t(freeClusters()) * fs.csize * sectorSize;
+    assert(f_lseek(&filler, fillBytes) == FR_OK && f_tell(&filler) == fillBytes);
+    assert(f_close(&filler) == FR_OK && freeClusters() == 0);
+    run(latest, SaveStatus::NoSpace, automatic);
+    remount();
+    assert(automatic.load(readback.data(), readback.size(), bytes) == SaveStatus::Ok && readback == first);
+    std::printf("automatic state %u B sectors: verified 83 KiB checkpoints, interruption, isolated cleanup and reclaimed space\n",
                 sectorBytes);
 }
 void check(unsigned sectorBytes) {
@@ -358,4 +484,6 @@ int main() {
     check(4096);
     checkStateVersions(512);
     checkStateVersions(4096);
+    checkAutoStates(512);
+    checkAutoStates(4096);
 }

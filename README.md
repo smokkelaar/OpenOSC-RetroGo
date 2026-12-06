@@ -65,9 +65,13 @@ Under **CPU clock**, choose 200, 280, 340, or 360 MHz and press **MENU** to appl
 
 Cores with battery-backed SRAM load it when you open a game. Use **Save cartridge** to save it on demand. Retro-Go also saves it when exiting a game and every 90 seconds during play. Choose **Back to OpenOSC** in the pause menu or press F4 in the library to restart into OpenOSC.
 
-**Save state** takes a snapshot of the running game on cores that support it. Hold **MENU**, choose **Load state**, then use **Up/Down** to select a numbered version and **MENU** or **F1** to load it. **F2** goes back. After loading, press **F2** in the pause menu to resume. The list shows up to two readable versions per game and emulator, newest first. If you load **Previous** and save again, the new snapshot replaces the other slot and keeps the version you chose.
+**Save state** takes a snapshot of the running game on cores that support it. A separate automatic snapshot runs every five minutes of play by default. In the pause menu, open **Load state → Auto-save interval** to choose Off, 1, 5 or 15 minutes for this game and emulator. Time spent in menus does not count.
 
-The two slots live under `/openosc/games/saves/a` and `/openosc/games/saves/b`. Each has a generation number and CRC checks for its header and contents. To keep an older version indefinitely, copy both folders to your PC from Recovery before making more saves. Mappings live under `/openosc/games/controls`.
+Hold **MENU** during play and select **Load state**. Use **Left/Right** to switch between **Manual states** and **Auto states**. Each list shows up to two readable generations, newest first. Select a number with **Up/Down**, press **MENU** or **F1** to load it and press **F2** in the pause menu to resume. After loading an older version, the next save in that list protects the selected copy while it writes the other slot.
+
+To delete one version, highlight it and press **F3**. **Clear manual states** and **Clear auto states** clear the selected list for the current game and emulator. Confirm with **MENU**, or cancel with **F2**. Choose **Off** to keep an emptied automatic list from filling again. The in-game cartridge save is stored separately.
+
+The slots live under `/openosc/games/saves/a` and `/openosc/games/saves/b`. Each snapshot has a generation number and CRC checks for its header and contents. To keep an older version indefinitely, copy both folders to your PC from Recovery before making more saves. Mappings live under `/openosc/games/controls`.
 
 Hold the power button for two seconds to shut down from a game or menu. Retro-Go saves cartridge data and flushes storage before switching off.
 

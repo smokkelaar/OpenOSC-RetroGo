@@ -1,4 +1,5 @@
 #include "retrogo/audio_output.hpp"
+#include "retrogo/auto_state_timer.hpp"
 #include "retrogo/controls.hpp"
 #include "retrogo/game_volume.hpp"
 #include "retrogo/media.hpp"
@@ -101,6 +102,8 @@ void step(unsigned &index, unsigned size, uint32_t keys) {
 bool romEntry(const char *name) { return name[0] != '.' && *extensionOf(name); }
 
 constexpr unsigned CpuSpeeds[] = {200, 280, 340, 360};
+constexpr unsigned AutoIntervals[] = {0, 1, 5, 15};
+constexpr const char *IntervalLabels[] = {"Off", "1 minute", "5 minutes", "15 minutes"};
 constexpr unsigned CpuSpeedCount = sizeof(CpuSpeeds) / sizeof(CpuSpeeds[0]);
 constexpr int BrightnessMin = 10, BrightnessMax = 100, BrightnessStep = 5;
 
@@ -120,7 +123,7 @@ class App {
 public:
     [[noreturn]] void run();
 private:
-    enum class Page { Library, Cores, Playing, Pause, States, Controls, Capture, Confirm, Settings, Brightness, CpuClock };
+    enum class Page { Library, Cores, Playing, Pause, States, StateDelete, AutoInterval, Controls, Capture, Confirm, Settings, Brightness, CpuClock };
     enum class Exit { None, Close, Restart, PowerOff };
     enum PauseAction { Resume, Mapping, Settings, SaveCart, SaveState, LoadState, Close, Restart, PauseCount };
     enum Setting { Brightness, CpuClock, GeneratorAudio, SettingCount };
@@ -162,9 +165,16 @@ private:
     void persistBindings(const Bindings &newBindings);
     const char *save(RgSaveKind kind, bool quiet, bool periodic = false);
     const char *stepCheckpoint(bool drain = false);
-    const char *restore(RgSaveKind kind, const SaveVersion *version = nullptr);
-    void openStates();
+    void loadAutoMinutes();
+    const char *setAutoMinutes(unsigned minutes);
+    const char *stopAutoCheckpoint();
+    void restartAutoTimer() { autoTimer_.reset(Board::milliseconds()); }
+    const char *restore(RgSaveKind kind, const SaveVersion *version = nullptr, bool automatic = false);
+    void openStates(bool automatic = false);
+    void statesView(View &view);
     void stateKeys(uint32_t keys);
+    void deleteStateKeys(uint32_t keys);
+    void intervalKeys(uint32_t keys);
 
     NorFlash nor_;
     BlockDevice disk_{nor_};
@@ -193,8 +203,15 @@ private:
     SaveSlot loadedStateSlot_ = SaveSlot::Automatic;
     SaveVersion stateVersions_[2]{};
     unsigned stateChoice_ = 0, stateCount_ = 0;
+    unsigned intervalChoice_ = 0;
+    bool showingAuto_ = false, clearPair_ = false;
     char stateNotice_[48]{};
     SaveCheckpoint checkpoint_;
+    AutoStateTimer autoTimer_;
+    unsigned autoMinutes_ = AutoStateTimer::DefaultMinutes;
+    SaveSlot loadedAutoSlot_ = SaveSlot::Automatic;
+    RgSaveKind checkpointKind_ = RG_SRAM;
+    const char *autoStateStatus_ = "";
     uint32_t checkpointBytes_ = 0, checkpointCrc_ = 0;
     unsigned audioLead_ = UsbPcmLead;
     bool ready_ = false, redraw_ = true, releasedToResume_ = true;
@@ -339,14 +356,17 @@ void App::render() {
         else
             view.footer("MENU Select    F2 Resume", notice_);
         break;
-    case Page::States:
-        view.start("Load state", romName_);
-        for (unsigned i = 0; i < stateCount_; ++i) {
-            char number[12];
-            std::snprintf(number, sizeof(number), "#%lu", static_cast<unsigned long>(stateVersions_[i].generation));
-            view.row(i, i == 0 ? "Latest" : "Previous", number, i == stateChoice_);
-        }
-        view.footer("UP/DOWN Choose   MENU Load   F2 Back", notice_);
+    case Page::States: statesView(view); break;
+    case Page::StateDelete:
+        view.start("Confirm deletion", romName_);
+        view.message(stateNotice_, showingAuto_ ? "New auto saves follow your interval." : "");
+        view.footer("MENU Delete   F2 Cancel", notice_);
+        break;
+    case Page::AutoInterval:
+        view.start("Auto-save interval", romName_);
+        for (unsigned i = 0; i < 4; ++i)
+            view.row(i, IntervalLabels[i], AutoIntervals[i] == autoMinutes_ ? "Current" : "", i == intervalChoice_);
+        view.footer("MENU Apply   F2 Cancel", autoStateStatus_);
         break;
     case Page::Controls: controlsView(view); break;
     case Page::Settings: settingsView(view); break;
@@ -411,15 +431,75 @@ void App::openControls(Page parent) {
         if (chosen_.action_mask & (1u << i)) actions_[actionCount_++] = i;
 }
 
+void App::loadAutoMinutes() {
+    autoMinutes_ = AutoStateTimer::DefaultMinutes;
+    autoStateStatus_ = "";
+    loadedAutoSlot_ = SaveSlot::Automatic;
+    restartAutoTimer();
+    if (!core_.snapshots()) {
+        autoMinutes_ = 0;
+        return;
+    }
+    const SavePair settings(SavesPath, core_.info().id, rom_.identity(), "acfg");
+    uint8_t minutes = 0;
+    uint32_t count = 0;
+    const auto status = settings.load(&minutes, sizeof(minutes), count);
+    if (status == SaveStatus::Empty) return;
+    if (status == SaveStatus::Ok && count == sizeof(minutes) && AutoStateTimer::valid(minutes)) {
+        autoMinutes_ = minutes;
+    } else {
+        autoMinutes_ = 0;
+        autoStateStatus_ = "Auto setting unreadable. Select an interval.";
+    }
+}
+
+const char *App::setAutoMinutes(unsigned minutes) {
+    if (!AutoStateTimer::valid(minutes)) return "Unsupported autosave interval.";
+    if (const char *error = stopAutoCheckpoint()) return error;
+    const uint8_t stored = static_cast<uint8_t>(minutes);
+    const SavePair settings(SavesPath, core_.info().id, rom_.identity(), "acfg");
+    const auto status = settings.write(&stored, sizeof(stored));
+    if (status != SaveStatus::Ok) {
+        if (!minutes) {
+            autoMinutes_ = 0;
+            autoStateStatus_ = "Off for this session. Setting not saved.";
+            return autoStateStatus_;
+        }
+        return describe(status);
+    }
+    autoMinutes_ = minutes;
+    autoStateStatus_ = minutes ? "" : "Automatic states off.";
+    return nullptr;
+}
+
+const char *App::stopAutoCheckpoint() {
+    restartAutoTimer();
+    if (!checkpoint_.active() || checkpointKind_ != RG_STATE) return nullptr;
+    const auto status = checkpoint_.cancel();
+    autoStateStatus_ = status == SaveStatus::Ok ? "" : describe(status);
+    return status == SaveStatus::Ok ? nullptr : autoStateStatus_;
+}
+
 const char *App::stepCheckpoint(bool drain) {
     do {
         const auto status = checkpoint_.step();
-        if (status != SaveStatus::Ok) return describe(status);
+        if (status != SaveStatus::Ok) {
+            if (checkpointKind_ != RG_STATE) return describe(status);
+            // Optional full-state failures must not block playing or a later
+            // manual cartridge save. Report them in the save-state menu.
+            autoStateStatus_ = describe(status);
+            return nullptr;
+        }
         Watchdog::progress();
     } while (drain && checkpoint_.active());
     if (!checkpoint_.active()) {
-        savedRamBytes_ = checkpointBytes_;
-        savedRamCrc_ = checkpointCrc_;
+        if (checkpointKind_ == RG_SRAM) {
+            savedRamBytes_ = checkpointBytes_;
+            savedRamCrc_ = checkpointCrc_;
+        } else {
+            autoStateStatus_ = "Automatic state saved.";
+            loadedAutoSlot_ = SaveSlot::Automatic;
+        }
     }
     return nullptr;
 }
@@ -427,25 +507,34 @@ const char *App::stepCheckpoint(bool drain) {
 const char *App::save(RgSaveKind kind, bool quiet, bool periodic) {
     if (checkpoint_.active()) {
         if (periodic) return nullptr;
-        // Manual saves run while paused. Finish publishing the captured SRAM
-        // before reusing its buffer for a different cartridge/state snapshot.
+        // Finish the active snapshot before reusing its buffer.
         if (const char *error = stepCheckpoint(true)) return error;
     }
     if (!core_.snapshots()) return quiet ? nullptr : "Core does not support saving.";
     const uint32_t bytes = core_.save(kind, snapshot, sizeof(snapshot));
+    if (!bytes && periodic && kind == RG_STATE) {
+        autoMinutes_ = 0; // Unsupported by this core; avoid repeated probes.
+        return "Core does not support automatic states.";
+    }
     if (!bytes)
         return quiet ? nullptr : kind == RG_SRAM ? "This cartridge has no battery save." :
                                                     "Core does not support save states.";
-    if (bytes > sizeof(snapshot)) return "Save exceeds runtime memory limit.";
+    if (bytes > sizeof(snapshot)) {
+        if (periodic && kind == RG_STATE) autoMinutes_ = 0;
+        return "Save exceeds runtime memory limit.";
+    }
     // On the 90-second timer avoid reading both flash generations when SRAM
     // matches the last successfully restored or written cartridge record.
-    const auto crc = kind == RG_SRAM ? Crc32::compute(snapshot, bytes) : 0u;
+    const auto crc = periodic || kind == RG_SRAM ? Crc32::compute(snapshot, bytes) : 0u;
     if (periodic && kind == RG_SRAM && bytes == savedRamBytes_ && crc == savedRamCrc_) return nullptr;
-    const SavePair pair(SavesPath, core_.info().id, rom_.identity(), kind == RG_STATE ? "state" : "sram");
+    const char *record = kind == RG_SRAM ? "sram" : periodic ? "auto" : "state";
+    const SavePair pair(SavesPath, core_.info().id, rom_.identity(), record);
     if (periodic) {
         checkpointBytes_ = bytes;
         checkpointCrc_ = crc;
-        checkpoint_.start(pair, snapshot, bytes, crc);
+        checkpointKind_ = kind;
+        if (kind == RG_STATE) autoStateStatus_ = "Saving automatic state...";
+        checkpoint_.start(pair, snapshot, bytes, crc, kind == RG_STATE ? loadedAutoSlot_ : SaveSlot::Automatic);
         return nullptr;
     }
     const auto result = pair.write(snapshot, bytes, kind == RG_STATE ? loadedStateSlot_ : SaveSlot::Automatic);
@@ -457,13 +546,14 @@ const char *App::save(RgSaveKind kind, bool quiet, bool periodic) {
     return result == SaveStatus::Ok ? nullptr : describe(result);
 }
 
-const char *App::restore(RgSaveKind kind, const SaveVersion *version) {
+const char *App::restore(RgSaveKind kind, const SaveVersion *version, bool automatic) {
     if (checkpoint_.active()) {
         if (const char *error = stepCheckpoint(true)) return error;
     }
     if (!core_.snapshots()) return kind == RG_SRAM ? nullptr : "Core does not support loading.";
     uint32_t bytes = 0;
-    const SavePair pair(SavesPath, core_.info().id, rom_.identity(), kind == RG_STATE ? "state" : "sram");
+    const char *fileKind = automatic ? "auto" : kind == RG_STATE ? "state" : "sram";
+    const SavePair pair(SavesPath, core_.info().id, rom_.identity(), fileKind);
     const auto result = version ? pair.loadVersion(*version, snapshot, sizeof(snapshot), bytes)
                                 : pair.load(snapshot, sizeof(snapshot), bytes);
     if (kind == RG_SRAM && result == SaveStatus::Empty) return nullptr;
@@ -472,7 +562,14 @@ const char *App::restore(RgSaveKind kind, const SaveVersion *version) {
     if (version) {
         if (loaded == RG_ROM_IO) return "State read OK. Could not read game ROM.";
         if (loaded == RG_BAD_SAVE) return "Core rejected state. Check game and core.";
-        if (loaded == RG_OK) loadedStateSlot_ = version->slot;
+        if (loaded == RG_OK) {
+            if (automatic) loadedAutoSlot_ = version->slot;
+            else {
+                loadedStateSlot_ = version->slot;
+                loadedAutoSlot_ = SaveSlot::Automatic;
+            }
+            restartAutoTimer();
+        }
     }
     if (loaded == RG_OK && kind == RG_SRAM) {
         savedRamBytes_ = bytes;
@@ -509,6 +606,7 @@ void App::launch() {
         return;
     }
     if (const auto message = restore(RG_SRAM)) notice_ = message;
+    loadAutoMinutes();
     loadBindings();
     autosave_ = Board::milliseconds();
     const auto &mode = core_.videoMode();
@@ -533,6 +631,7 @@ void App::resume() {
     skippedVideo_ = false;
     producedPcm_ = false;
     lastGamePresentMs_ = Board::milliseconds();
+    autoTimer_.resume(lastGamePresentMs_);
     gameEdges_ = 0;
     page_ = Page::Playing;
     profile::resumed();
@@ -668,21 +767,40 @@ void App::pause(uint32_t keys) {
     }
 }
 
-void App::openStates() {
+void App::openStates(bool automatic) {
     if (!core_.snapshots()) {
         notice_ = "Core does not support loading.";
         return;
     }
-    const SavePair pair(SavesPath, core_.info().id, rom_.identity(), "state");
-    const auto status = pair.versions(stateVersions_);
-    if (status != SaveStatus::Ok) {
-        notice_ = describe(status);
-        return;
+    if (checkpoint_.active()) {
+        if (const char *error = stepCheckpoint(true)) {
+            notice_ = error;
+            return;
+        }
     }
+    showingAuto_ = automatic;
+    const SavePair pair(SavesPath, core_.info().id, rom_.identity(), automatic ? "auto" : "state");
+    const auto status = pair.versions(stateVersions_);
     stateChoice_ = 0;
-    stateCount_ = stateVersions_[1].slot == SaveSlot::Automatic ? 1 : 2;
-    notice_ = stateCount_ == 1 ? "One readable state available." : "";
+    stateCount_ = status == SaveStatus::Ok ? (stateVersions_[1].slot == SaveSlot::Automatic ? 1 : 2) : 0;
+    notice_ = status == SaveStatus::Ok ? "" : status == SaveStatus::Empty ? "No states in this list." : describe(status);
     page_ = Page::States;
+}
+
+void App::statesView(View &view) {
+    view.start(showingAuto_ ? "Auto states" : "Manual states", romName_);
+    for (unsigned i = 0; i < stateCount_; ++i) {
+        char number[12];
+        std::snprintf(number, sizeof(number), "#%lu", static_cast<unsigned long>(stateVersions_[i].generation));
+        view.row(i, i == 0 ? "Latest" : "Previous", number, i == stateChoice_);
+    }
+    char interval[12] = "Off";
+    if (autoMinutes_) std::snprintf(interval, sizeof(interval), "%u min", autoMinutes_);
+    view.row(stateCount_, "Auto-save interval", interval, stateChoice_ == stateCount_);
+    view.row(stateCount_ + 1, showingAuto_ ? "Clear auto states" : "Clear manual states", "", stateChoice_ == stateCount_ + 1);
+    view.footer(stateChoice_ < stateCount_ ? "L/R Manual/Auto  MENU Load  F3 Delete  F2 Back" :
+                                             "L/R Manual/Auto  MENU Select  F2 Back",
+                showingAuto_ && !*notice_ ? autoStateStatus_ : notice_);
 }
 
 void App::stateKeys(uint32_t keys) {
@@ -690,17 +808,62 @@ void App::stateKeys(uint32_t keys) {
         page_ = Page::Pause;
         return;
     }
-    step(stateChoice_, stateCount_, keys);
+    if (keys & (Keypad::Left | Keypad::Right)) {
+        openStates(!showingAuto_);
+        return;
+    }
+    step(stateChoice_, stateCount_ + 2, keys);
+    const bool one = stateChoice_ < stateCount_;
+    if ((one && (keys & Keypad::F3)) || (stateChoice_ == stateCount_ + 1 && (keys & Accept))) {
+        clearPair_ = !one;
+        const char *name = showingAuto_ ? "auto" : "manual";
+        if (clearPair_) std::snprintf(stateNotice_, sizeof(stateNotice_), "Delete all %s states for this game?", name);
+        else std::snprintf(stateNotice_, sizeof(stateNotice_), "Delete %s state #%lu?", name,
+                           static_cast<unsigned long>(stateVersions_[stateChoice_].generation));
+        page_ = Page::StateDelete;
+        return;
+    }
     if (!(keys & Accept)) return;
+    if (stateChoice_ == stateCount_) {
+        intervalChoice_ = 0;
+        for (unsigned i = 0; i < 4; ++i)
+            if (AutoIntervals[i] == autoMinutes_) intervalChoice_ = i;
+        page_ = Page::AutoInterval;
+        return;
+    }
     const auto &version = stateVersions_[stateChoice_];
-    if (const auto error = restore(RG_STATE, &version)) {
+    if (const auto error = restore(RG_STATE, &version, showingAuto_)) {
         notice_ = error;
         return;
     }
-    std::snprintf(stateNotice_, sizeof(stateNotice_), "Loaded state #%lu.",
+    std::snprintf(stateNotice_, sizeof(stateNotice_), "Loaded %s state #%lu.", showingAuto_ ? "auto" : "manual",
                   static_cast<unsigned long>(version.generation));
     notice_ = stateNotice_;
     page_ = Page::Pause;
+}
+
+void App::deleteStateKeys(uint32_t keys) {
+    if (keys & Keypad::F2) { page_ = Page::States; return; }
+    if (!(keys & Accept)) return;
+    if (showingAuto_) {
+        if (const auto error = stopAutoCheckpoint()) { notice_ = error; return; }
+    }
+    const SavePair pair(SavesPath, core_.info().id, rom_.identity(), showingAuto_ ? "auto" : "state");
+    const SaveSlot removed = clearPair_ ? SaveSlot::Automatic : stateVersions_[stateChoice_].slot;
+    const auto result = clearPair_ ? pair.removeAll() : pair.removeVersion(stateVersions_[stateChoice_]);
+    auto &protectedSlot = showingAuto_ ? loadedAutoSlot_ : loadedStateSlot_;
+    if (result == SaveStatus::Ok && (clearPair_ || protectedSlot == removed)) protectedSlot = SaveSlot::Automatic;
+    openStates(showingAuto_);
+    notice_ = result == SaveStatus::Ok ? "Deleted." : describe(result);
+}
+
+void App::intervalKeys(uint32_t keys) {
+    if (keys & Keypad::F2) { page_ = Page::States; return; }
+    step(intervalChoice_, 4, keys);
+    if (!(keys & Accept)) return;
+    const char *error = setAutoMinutes(AutoIntervals[intervalChoice_]);
+    page_ = Page::States;
+    notice_ = error ? error : "Auto-save interval saved.";
 }
 
 void App::openSettings(Page parent) {
@@ -926,17 +1089,27 @@ void App::gameFrame(uint32_t now) {
     if (profile::needsCopyBenchmark())
         profile::copyBenchmark(video_.back(), pixels, core_.videoMode().width, core_.videoMode().height);
     clock_.advance(queuePaced);
+    const bool autoDue = autoTimer_.due(now, autoMinutes_);
     const char *saveError = nullptr;
-    if (checkpoint_.active()) {
-        // Build reserve gradually and refill after individual flash operations.
+    bool audioReady = true;
+    if (checkpoint_.active() || autoDue) {
+        // Build reserve before taking a full snapshot and between flash I/O.
         // A stopped USB capture never blocks an offline or analog-only game.
         audioLead_ = std::min(UsbPcmCheckpointLead, audioLead_ + 64u);
         constexpr unsigned Reserve = UsbPcmCheckpointLead - RG_AUDIO_FRAME_CAPACITY;
-        if ((!hostPaced || usbPcmQueued() >= Reserve) && (!generatorPaced || audioQueued() >= Reserve))
-            saveError = stepCheckpoint();
+        audioReady = (!hostPaced || usbPcmQueued() >= Reserve) &&
+                     (!(generatorPlaying_ && producedPcm_) || audioQueued() >= Reserve);
+    }
+    if (checkpoint_.active()) {
+        if (audioReady) saveError = stepCheckpoint();
     } else if (now - autosave_ >= 90000) {
         autosave_ = now;
         saveError = save(RG_SRAM, true, true);
+    } else if (autoDue) {
+        if (audioReady) {
+            autoTimer_.reset(now);
+            if (const char *error = save(RG_STATE, true, true)) autoStateStatus_ = error;
+        }
     } else if (audioLead_ > UsbPcmLead) {
         // Keep polling inputs and rendering while the extra audio lead drains.
         audioLead_ = std::max(UsbPcmLead, audioLead_ - 32u);
@@ -986,6 +1159,8 @@ void App::poll(uint32_t now) {
     case Page::Cores: cores(keys); break;
     case Page::Pause: pause(keys); break;
     case Page::States: stateKeys(keys); break;
+    case Page::StateDelete: deleteStateKeys(keys); break;
+    case Page::AutoInterval: intervalKeys(keys); break;
     case Page::Controls: case Page::Capture: case Page::Confirm: controls(keys); break;
     case Page::Settings: settingsKeys(keys); break;
     case Page::Brightness: brightnessKeys(keys); break;

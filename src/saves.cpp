@@ -98,6 +98,30 @@ SaveStatus SavePair::loadVersion(const SaveVersion &version, void *data, uint32_
     return SaveStatus::Ok;
 }
 
+SaveStatus SavePair::removeSlot(unsigned slot) const {
+    char location[PathSize];
+    path(slot, location);
+    FILINFO info{};
+    const auto found = f_stat(location, &info);
+    if (found == FR_NO_FILE || found == FR_NO_PATH) return SaveStatus::Empty;
+    if (found != FR_OK || (info.fattrib & AM_DIR)) return SaveStatus::Io;
+    return f_unlink(location) == FR_OK ? SaveStatus::Ok : SaveStatus::Io;
+}
+
+SaveStatus SavePair::removeVersion(const SaveVersion &version) const {
+    // No writer may run on this pair while selecting, validating and deleting.
+    uint32_t bytes;
+    const auto status = loadVersion(version, nullptr, RG_SNAPSHOT_CAPACITY, bytes);
+    if (status != SaveStatus::Ok) return status;
+    return removeSlot(version.slot == SaveSlot::A ? 0u : 1u);
+}
+
+SaveStatus SavePair::removeAll() const {
+    const auto first = removeSlot(0);
+    const auto second = removeSlot(1);
+    return first == SaveStatus::Io || second == SaveStatus::Io ? SaveStatus::Io : SaveStatus::Ok;
+}
+
 SaveStatus SavePair::load(void *data, uint32_t capacity, uint32_t &bytes) const {
     bytes = 0;
     SaveVersion sorted[2];
@@ -111,10 +135,8 @@ SaveStatus SavePair::load(void *data, uint32_t capacity, uint32_t &bytes) const 
     return status;
 }
 
-SaveStatus SavePair::write(const void *data, uint32_t bytes, SaveSlot preserve) const {
-    if (!data || !bytes || bytes > RG_SNAPSHOT_CAPACITY) return SaveStatus::Damaged;
-    const Entry entries[] = {inspect(0, nullptr, RG_SNAPSHOT_CAPACITY), inspect(1, nullptr, RG_SNAPSHOT_CAPACITY)};
-    if (entries[0].status == SaveStatus::Io || entries[1].status == SaveStatus::Io) return SaveStatus::Io;
+SavePair::WriteTarget SavePair::writeTarget(const Entry (&entries)[2], uint32_t bytes, uint32_t crc,
+                                           SaveSlot preserve) const {
     const auto current = newest(entries);
     auto keep = current;
     if (preserve != SaveSlot::Automatic) {
@@ -123,14 +145,24 @@ SaveStatus SavePair::write(const void *data, uint32_t bytes, SaveSlot preserve) 
     }
     const auto target = keep ^ 1u;
     const bool existing = entries[current].status == SaveStatus::Ok;
-    const auto contents = openosc::Crc32::compute(data, bytes);
     const auto &last = entries[current].header;
-    const bool repairState = !std::strcmp(kind_, "state") && entries[target].status != SaveStatus::Ok;
-    if (existing && keep == current && !repairState && last.crc == contents && last.payload == bytes)
-        return SaveStatus::Ok;
+    const bool repairState = entries[target].status != SaveStatus::Ok &&
+                             (!std::strcmp(kind_, "state") || !std::strcmp(kind_, "auto"));
+    Record header{Magic, existing ? last.generation + 1u : 1u, bytes, crc, 0};
+    header.guard = openosc::Crc32::compute(&header, sizeof(header) - sizeof(header.guard));
+    const bool duplicate = existing && keep == current && !repairState && last.crc == crc && last.payload == bytes;
+    return {target, header, duplicate};
+}
+
+SaveStatus SavePair::write(const void *data, uint32_t bytes, SaveSlot preserve) const {
+    if (!data || !bytes || bytes > RG_SNAPSHOT_CAPACITY) return SaveStatus::Damaged;
+    const Entry entries[] = {inspect(0, nullptr, RG_SNAPSHOT_CAPACITY), inspect(1, nullptr, RG_SNAPSHOT_CAPACITY)};
+    if (entries[0].status == SaveStatus::Io || entries[1].status == SaveStatus::Io) return SaveStatus::Io;
+    const auto target = writeTarget(entries, bytes, openosc::Crc32::compute(data, bytes), preserve);
+    if (target.duplicate) return SaveStatus::Ok;
 
     char location[PathSize];
-    path(target, location);
+    path(target.slot, location);
     FIL file{};
     const auto opened = f_open(&file, location, FA_WRITE | FA_OPEN_ALWAYS);
     if (opened != FR_OK) return opened == FR_DENIED ? SaveStatus::NoSpace : SaveStatus::Io;
@@ -149,22 +181,22 @@ SaveStatus SavePair::write(const void *data, uint32_t bytes, SaveSlot preserve) 
     if (status == SaveStatus::Ok &&
         (f_truncate(&file) != FR_OK || f_sync(&file) != FR_OK || f_lseek(&file, 0) != FR_OK))
         status = SaveStatus::Io;
-    Record publication{Magic, existing ? last.generation + 1 : 1, bytes, contents, 0};
-    publication.guard = openosc::Crc32::compute(&publication, sizeof(publication) - sizeof(publication.guard));
+    const auto &publication = target.header;
     if (status == SaveStatus::Ok) status = append(file, &publication, sizeof(publication));
     if (f_close(&file) != FR_OK) status = SaveStatus::Io;
     if (status != SaveStatus::Ok) return status;
-    const auto readback = inspect(target, nullptr, RG_SNAPSHOT_CAPACITY);
+    const auto readback = inspect(target.slot, nullptr, RG_SNAPSHOT_CAPACITY);
     return readback.status == SaveStatus::Ok && !std::memcmp(&readback.header, &publication, sizeof(Record))
            ? SaveStatus::Ok : SaveStatus::Io;
 }
 
-void SaveCheckpoint::start(const SavePair &pair, const void *data, uint32_t bytes, uint32_t crc) {
+void SaveCheckpoint::start(const SavePair &pair, const void *data, uint32_t bytes, uint32_t crc, SaveSlot preserve) {
     if (active()) return; // The current immutable snapshot is still in use.
     pair_ = pair;
     data_ = static_cast<const uint8_t *>(data);
     bytes_ = bytes;
     contents_ = crc;
+    preserve_ = preserve;
     entries_[0] = entries_[1] = {};
     verifying_ = false;
     slot_ = 0;
@@ -230,13 +262,10 @@ SaveStatus SaveCheckpoint::step() {
     switch (phase_) {
     case Phase::InspectOpen: case Phase::InspectData: return inspectChunk();
     case Phase::Select: {
-        const auto latest = SavePair::newest(entries_);
-        const auto &last = entries_[latest];
-        const bool valid = last.status == SaveStatus::Ok;
-        if (valid && last.header.crc == contents_ && last.header.payload == bytes_) return finish(SaveStatus::Ok);
-        slot_ = latest ^ 1u;
-        publication_ = {SavePair::Magic, valid ? last.header.generation + 1u : 1u, bytes_, contents_, 0};
-        publication_.guard = openosc::Crc32::compute(&publication_, sizeof publication_ - sizeof publication_.guard);
+        const auto target = pair_.writeTarget(entries_, bytes_, contents_, preserve_);
+        if (target.duplicate) return finish(SaveStatus::Ok);
+        slot_ = target.slot;
+        publication_ = target.header;
         phase_ = Phase::Open;
         break;
     }

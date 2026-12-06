@@ -19,6 +19,10 @@ public:
     SaveStatus versions(SaveVersion (&sorted)[2]) const;
     SaveStatus loadVersion(const SaveVersion &version, void *data, uint32_t capacity,
                            uint32_t &bytes) const;
+    SaveStatus removeVersion(const SaveVersion &version) const;
+    // Both files of this pair only, including damaged ones. Missing is OK.
+    // On partial failure callers can safely retry after reviewing storage.
+    SaveStatus removeAll() const;
     SaveStatus load(void *data, uint32_t capacity, uint32_t &bytes) const;
     // Protect the physical slot the emulator last successfully restored.
     SaveStatus write(const void *data, uint32_t bytes, SaveSlot preserve = SaveSlot::Automatic) const;
@@ -29,7 +33,10 @@ private:
         uint32_t magic, generation, payload, crc, guard;
     };
     struct Entry { Record header{}; SaveStatus status = SaveStatus::Empty; };
+    struct WriteTarget { unsigned slot; Record header; bool duplicate; };
+    WriteTarget writeTarget(const Entry (&entries)[2], uint32_t bytes, uint32_t crc, SaveSlot preserve) const;
     Entry inspect(unsigned slot, void *data, uint32_t capacity) const;
+    SaveStatus removeSlot(unsigned slot) const;
     static unsigned newest(const Entry (&records)[2]);
     void path(unsigned slot, char (&result)[PathSize]) const;
     static constexpr uint32_t Magic = 0x31534752; // RGS1
@@ -39,11 +46,12 @@ private:
     const char *kind_;
 };
 
-// Incremental writer for periodic SRAM snapshots. Each step returns to the
+// Incremental writer for periodic cartridge or emulator snapshots. Each step returns to the
 // game between I/O operations; data must stay immutable until completion.
 class SaveCheckpoint {
 public:
-    void start(const SavePair &pair, const void *data, uint32_t bytes, uint32_t crc);
+    void start(const SavePair &pair, const void *data, uint32_t bytes, uint32_t crc,
+               SaveSlot preserve = SaveSlot::Automatic);
     bool active() const { return phase_ != Phase::Idle; }
     SaveStatus step();
     SaveStatus cancel();
@@ -63,6 +71,7 @@ private:
     const uint8_t *data_ = nullptr;
     uint32_t bytes_ = 0, contents_ = 0, pos_ = 0, originalBytes_ = 0;
     unsigned slot_ = 0, chunk_ = 0;
+    SaveSlot preserve_ = SaveSlot::Automatic;
     Phase phase_ = Phase::Idle;
     bool open_ = false, verifying_ = false;
 };
