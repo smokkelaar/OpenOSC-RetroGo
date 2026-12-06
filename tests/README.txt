@@ -45,6 +45,14 @@ in the soundtrack, mute/resume and restoring a saved game state.
 
     python tests/gb_audio_host.py --rom /path/to/game.gb
 
+The following regression uses a synthetic banked cartridge. It saves and
+restores at different LCD phases, checks the first drawn scanline and a
+guard beyond the framebuffer, and reloads a ROM bank after a cold start.
+It also simulates a failed ROM-bank read during restore and checks that the
+live game state is unchanged and that retrying the same snapshot works.
+
+    cc -std=c11 -O2 -Iinclude -Icores/gb/gnuboy tests/gb_state_resume.c cores/gb/*.c cores/gb/gnuboy/*.c -lm -o /tmp/gb-resume && /tmp/gb-resume
+
 These are software tests. Listening through an AC-coupled line input on a
 ZT703S also checks the physical generator output and speaker connection.
 

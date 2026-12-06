@@ -120,7 +120,7 @@ class App {
 public:
     [[noreturn]] void run();
 private:
-    enum class Page { Library, Cores, Playing, Pause, Controls, Capture, Confirm, Settings, Brightness, CpuClock };
+    enum class Page { Library, Cores, Playing, Pause, States, Controls, Capture, Confirm, Settings, Brightness, CpuClock };
     enum class Exit { None, Close, Restart, PowerOff };
     enum PauseAction { Resume, Mapping, Settings, SaveCart, SaveState, LoadState, Close, Restart, PauseCount };
     enum Setting { Brightness, CpuClock, GeneratorAudio, SettingCount };
@@ -162,7 +162,9 @@ private:
     void persistBindings(const Bindings &newBindings);
     const char *save(RgSaveKind kind, bool quiet, bool periodic = false);
     const char *stepCheckpoint(bool drain = false);
-    const char *restore(RgSaveKind kind, bool quiet);
+    const char *restore(RgSaveKind kind, const SaveVersion *version = nullptr);
+    void openStates();
+    void stateKeys(uint32_t keys);
 
     NorFlash nor_;
     BlockDevice disk_{nor_};
@@ -188,6 +190,10 @@ private:
     const char *notice_ = "";
     uint32_t autosave_ = 0, resumeKeys_ = 0, gameEdges_ = 0;
     uint32_t savedRamBytes_ = 0, savedRamCrc_ = 0;
+    SaveSlot loadedStateSlot_ = SaveSlot::Automatic;
+    SaveVersion stateVersions_[2]{};
+    unsigned stateChoice_ = 0, stateCount_ = 0;
+    char stateNotice_[48]{};
     SaveCheckpoint checkpoint_;
     uint32_t checkpointBytes_ = 0, checkpointCrc_ = 0;
     unsigned audioLead_ = UsbPcmLead;
@@ -333,6 +339,15 @@ void App::render() {
         else
             view.footer("MENU Select    F2 Resume", notice_);
         break;
+    case Page::States:
+        view.start("Load state", romName_);
+        for (unsigned i = 0; i < stateCount_; ++i) {
+            char number[12];
+            std::snprintf(number, sizeof(number), "#%lu", static_cast<unsigned long>(stateVersions_[i].generation));
+            view.row(i, i == 0 ? "Latest" : "Previous", number, i == stateChoice_);
+        }
+        view.footer("UP/DOWN Choose   MENU Load   F2 Back", notice_);
+        break;
     case Page::Controls: controlsView(view); break;
     case Page::Settings: settingsView(view); break;
     case Page::Brightness: brightnessView(view); break;
@@ -433,7 +448,8 @@ const char *App::save(RgSaveKind kind, bool quiet, bool periodic) {
         checkpoint_.start(pair, snapshot, bytes, crc);
         return nullptr;
     }
-    const auto result = pair.write(snapshot, bytes);
+    const auto result = pair.write(snapshot, bytes, kind == RG_STATE ? loadedStateSlot_ : SaveSlot::Automatic);
+    if (result == SaveStatus::Ok && kind == RG_STATE) loadedStateSlot_ = SaveSlot::Automatic;
     if (result == SaveStatus::Ok && kind == RG_SRAM) {
         savedRamBytes_ = bytes;
         savedRamCrc_ = crc;
@@ -441,17 +457,23 @@ const char *App::save(RgSaveKind kind, bool quiet, bool periodic) {
     return result == SaveStatus::Ok ? nullptr : describe(result);
 }
 
-const char *App::restore(RgSaveKind kind, bool quiet) {
+const char *App::restore(RgSaveKind kind, const SaveVersion *version) {
     if (checkpoint_.active()) {
         if (const char *error = stepCheckpoint(true)) return error;
     }
-    if (!core_.snapshots()) return quiet ? nullptr : "Core does not support loading.";
+    if (!core_.snapshots()) return kind == RG_SRAM ? nullptr : "Core does not support loading.";
     uint32_t bytes = 0;
-    const auto result = SavePair(SavesPath, core_.info().id, rom_.identity(),
-                                 kind == RG_STATE ? "state" : "sram").load(snapshot, sizeof(snapshot), bytes);
-    if (result == SaveStatus::Empty && quiet) return nullptr;
+    const SavePair pair(SavesPath, core_.info().id, rom_.identity(), kind == RG_STATE ? "state" : "sram");
+    const auto result = version ? pair.loadVersion(*version, snapshot, sizeof(snapshot), bytes)
+                                : pair.load(snapshot, sizeof(snapshot), bytes);
+    if (kind == RG_SRAM && result == SaveStatus::Empty) return nullptr;
     if (result != SaveStatus::Ok) return describe(result);
     const auto loaded = core_.restore(kind, snapshot, bytes);
+    if (version) {
+        if (loaded == RG_ROM_IO) return "State read OK. Could not read game ROM.";
+        if (loaded == RG_BAD_SAVE) return "Core rejected state. Check game and core.";
+        if (loaded == RG_OK) loadedStateSlot_ = version->slot;
+    }
     if (loaded == RG_OK && kind == RG_SRAM) {
         savedRamBytes_ = bytes;
         savedRamCrc_ = Crc32::compute(snapshot, bytes);
@@ -461,6 +483,7 @@ const char *App::restore(RgSaveKind kind, bool quiet) {
 
 void App::launch() {
     savedRamBytes_ = 0;
+    loadedStateSlot_ = SaveSlot::Automatic;
     profile::loadStart();
     const auto result = core_.load(corePath_);
     if (result != ModuleStatus::Ok) {
@@ -485,7 +508,7 @@ void App::launch() {
         finish(Exit::Close, false);
         return;
     }
-    if (const auto message = restore(RG_SRAM, true)) notice_ = message;
+    if (const auto message = restore(RG_SRAM)) notice_ = message;
     loadBindings();
     autosave_ = Board::milliseconds();
     const auto &mode = core_.videoMode();
@@ -639,10 +662,45 @@ void App::pause(uint32_t keys) {
     case Settings: openSettings(Page::Pause); break;
     case SaveCart: notice_ = save(RG_SRAM, false); if (!notice_) notice_ = "Cartridge saved."; break;
     case SaveState: notice_ = save(RG_STATE, false); if (!notice_) notice_ = "State saved."; break;
-    case LoadState: notice_ = restore(RG_STATE, false); if (!notice_) notice_ = "State loaded."; break;
+    case LoadState: openStates(); break;
     case Close: finish(Exit::Close); break;
     case Restart: finish(Exit::Restart); break;
     }
+}
+
+void App::openStates() {
+    if (!core_.snapshots()) {
+        notice_ = "Core does not support loading.";
+        return;
+    }
+    const SavePair pair(SavesPath, core_.info().id, rom_.identity(), "state");
+    const auto status = pair.versions(stateVersions_);
+    if (status != SaveStatus::Ok) {
+        notice_ = describe(status);
+        return;
+    }
+    stateChoice_ = 0;
+    stateCount_ = stateVersions_[1].slot == SaveSlot::Automatic ? 1 : 2;
+    notice_ = stateCount_ == 1 ? "One readable state available." : "";
+    page_ = Page::States;
+}
+
+void App::stateKeys(uint32_t keys) {
+    if (keys & Keypad::F2) {
+        page_ = Page::Pause;
+        return;
+    }
+    step(stateChoice_, stateCount_, keys);
+    if (!(keys & Accept)) return;
+    const auto &version = stateVersions_[stateChoice_];
+    if (const auto error = restore(RG_STATE, &version)) {
+        notice_ = error;
+        return;
+    }
+    std::snprintf(stateNotice_, sizeof(stateNotice_), "Loaded state #%lu.",
+                  static_cast<unsigned long>(version.generation));
+    notice_ = stateNotice_;
+    page_ = Page::Pause;
 }
 
 void App::openSettings(Page parent) {
@@ -927,6 +985,7 @@ void App::poll(uint32_t now) {
     case Page::Library: library(keys); break;
     case Page::Cores: cores(keys); break;
     case Page::Pause: pause(keys); break;
+    case Page::States: stateKeys(keys); break;
     case Page::Controls: case Page::Capture: case Page::Confirm: controls(keys); break;
     case Page::Settings: settingsKeys(keys); break;
     case Page::Brightness: brightnessKeys(keys); break;

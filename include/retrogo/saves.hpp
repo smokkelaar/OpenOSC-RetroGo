@@ -5,11 +5,23 @@
 
 namespace retrogo {
 enum class SaveStatus { Ok, Empty, Damaged, NoSpace, Io };
+enum class SaveSlot { Automatic, A, B };
+struct SaveVersion {
+    uint32_t generation{};
+    SaveSlot slot = SaveSlot::Automatic;
+    uint32_t guard{}; // Binds the selection to this length and payload CRC as well.
+};
 class SavePair {
 public:
     SavePair(const char *root, const char *id, uint32_t identity, const char *kind);
+    // Enumerate the verified on-disk generations in descending order. An
+    // unused entry has slot == Automatic. Selection never writes to the pair.
+    SaveStatus versions(SaveVersion (&sorted)[2]) const;
+    SaveStatus loadVersion(const SaveVersion &version, void *data, uint32_t capacity,
+                           uint32_t &bytes) const;
     SaveStatus load(void *data, uint32_t capacity, uint32_t &bytes) const;
-    SaveStatus write(const void *data, uint32_t bytes) const;
+    // Protect the physical slot the emulator last successfully restored.
+    SaveStatus write(const void *data, uint32_t bytes, SaveSlot preserve = SaveSlot::Automatic) const;
 
 private:
     friend class SaveCheckpoint;

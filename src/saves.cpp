@@ -70,33 +70,67 @@ unsigned SavePair::newest(const Entry (&records)[2]) {
     return distance && distance < 0x80000000u;
 }
 
-SaveStatus SavePair::load(void *data, uint32_t capacity, uint32_t &bytes) const {
-    bytes = 0;
-    const Entry entries[] = {inspect(0, nullptr, capacity), inspect(1, nullptr, capacity)};
-    const auto selected = newest(entries);
-    if (entries[selected].status != SaveStatus::Ok) {
+SaveStatus SavePair::versions(SaveVersion (&sorted)[2]) const {
+    sorted[0] = sorted[1] = {};
+    const Entry entries[] = {inspect(0, nullptr, RG_SNAPSHOT_CAPACITY), inspect(1, nullptr, RG_SNAPSHOT_CAPACITY)};
+    const auto latest = newest(entries);
+    if (entries[latest].status != SaveStatus::Ok) {
         if (entries[0].status == SaveStatus::Io || entries[1].status == SaveStatus::Io) return SaveStatus::Io;
         if (entries[0].status == SaveStatus::Damaged || entries[1].status == SaveStatus::Damaged)
             return SaveStatus::Damaged;
         return SaveStatus::Empty;
     }
-    const auto best = inspect(selected, data, capacity);
-    if (best.status == SaveStatus::Ok) bytes = best.header.payload;
-    return best.status;
+    const unsigned other = latest ^ 1u;
+    sorted[0] = {entries[latest].header.generation, latest ? SaveSlot::B : SaveSlot::A, entries[latest].header.guard};
+    if (entries[other].status == SaveStatus::Ok &&
+        entries[other].header.generation != sorted[0].generation)
+        sorted[1] = {entries[other].header.generation, other ? SaveSlot::B : SaveSlot::A, entries[other].header.guard};
+    return SaveStatus::Ok;
 }
 
-SaveStatus SavePair::write(const void *data, uint32_t bytes) const {
-    if (!bytes || bytes > RG_SNAPSHOT_CAPACITY) return SaveStatus::Damaged;
+SaveStatus SavePair::loadVersion(const SaveVersion &version, void *data, uint32_t capacity, uint32_t &bytes) const {
+    bytes = 0;
+    if (version.slot == SaveSlot::Automatic) return SaveStatus::Empty;
+    const auto read = inspect(version.slot == SaveSlot::A ? 0u : 1u, data, capacity);
+    if (read.status != SaveStatus::Ok) return read.status;
+    if (read.header.generation != version.generation || read.header.guard != version.guard) return SaveStatus::Damaged;
+    bytes = read.header.payload;
+    return SaveStatus::Ok;
+}
+
+SaveStatus SavePair::load(void *data, uint32_t capacity, uint32_t &bytes) const {
+    bytes = 0;
+    SaveVersion sorted[2];
+    auto status = versions(sorted);
+    if (status != SaveStatus::Ok) return status;
+    status = loadVersion(sorted[0], data, capacity, bytes);
+    // Retry an automatic load if the latest slot failed during the final read.
+    // Menu selections use loadVersion directly so they always get the chosen file.
+    if (status != SaveStatus::Ok && sorted[1].slot != SaveSlot::Automatic)
+        status = loadVersion(sorted[1], data, capacity, bytes);
+    return status;
+}
+
+SaveStatus SavePair::write(const void *data, uint32_t bytes, SaveSlot preserve) const {
+    if (!data || !bytes || bytes > RG_SNAPSHOT_CAPACITY) return SaveStatus::Damaged;
     const Entry entries[] = {inspect(0, nullptr, RG_SNAPSHOT_CAPACITY), inspect(1, nullptr, RG_SNAPSHOT_CAPACITY)};
     if (entries[0].status == SaveStatus::Io || entries[1].status == SaveStatus::Io) return SaveStatus::Io;
     const auto current = newest(entries);
+    auto keep = current;
+    if (preserve != SaveSlot::Automatic) {
+        const unsigned pinned = preserve == SaveSlot::A ? 0u : 1u;
+        if (entries[pinned].status == SaveStatus::Ok) keep = pinned;
+    }
+    const auto target = keep ^ 1u;
     const bool existing = entries[current].status == SaveStatus::Ok;
     const auto contents = openosc::Crc32::compute(data, bytes);
     const auto &last = entries[current].header;
-    if (existing && last.crc == contents && last.payload == bytes) return SaveStatus::Ok;
+    const bool repairState = !std::strcmp(kind_, "state") && entries[target].status != SaveStatus::Ok;
+    if (existing && keep == current && !repairState && last.crc == contents && last.payload == bytes)
+        return SaveStatus::Ok;
 
     char location[PathSize];
-    path(current ^ 1u, location);
+    path(target, location);
     FIL file{};
     const auto opened = f_open(&file, location, FA_WRITE | FA_OPEN_ALWAYS);
     if (opened != FR_OK) return opened == FR_DENIED ? SaveStatus::NoSpace : SaveStatus::Io;
@@ -120,8 +154,8 @@ SaveStatus SavePair::write(const void *data, uint32_t bytes) const {
     if (status == SaveStatus::Ok) status = append(file, &publication, sizeof(publication));
     if (f_close(&file) != FR_OK) status = SaveStatus::Io;
     if (status != SaveStatus::Ok) return status;
-    const auto readback = inspect(current ^ 1u, nullptr, RG_SNAPSHOT_CAPACITY);
-    return readback.status == SaveStatus::Ok && readback.header.generation == publication.generation
+    const auto readback = inspect(target, nullptr, RG_SNAPSHOT_CAPACITY);
+    return readback.status == SaveStatus::Ok && !std::memcmp(&readback.header, &publication, sizeof(Record))
            ? SaveStatus::Ok : SaveStatus::Io;
 }
 

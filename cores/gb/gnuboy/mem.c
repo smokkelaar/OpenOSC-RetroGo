@@ -30,9 +30,9 @@ struct ram ram;
 
 void mem_updatemap()
 {
-	const unsigned low = mbc.type == MBC_MBC1 && mbc.model ? mbc.rombank & 0x60 : 0;
-	const byte *lower = rom_loadbank(low % mbc.romsize, 0);
-	const byte *upper = rom_loadbank((unsigned)mbc.rombank % mbc.romsize, low % mbc.romsize);
+	const unsigned low = lower_rom_bank(mbc.model, mbc.rombank);
+	const byte *lower = rom_loadbank(low, 0);
+	const byte *upper = rom_loadbank((unsigned)mbc.rombank % mbc.romsize, low);
 	for (unsigned page = 0; page < 4; ++page) {
 		mbc.rmap[page] = lower + page * 4096;
 		mbc.rmap[page + 4] = upper + page * 4096;

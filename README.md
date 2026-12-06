@@ -63,7 +63,11 @@ Press **F2** in the library or select **Settings** in the pause menu to adjust t
 
 Under **CPU clock**, choose 200, 280, 340, or 360 MHz and press **MENU** to apply the speed until the next restart. The 340 and 360 MHz settings are experimental overclocks. Retro-Go starts at 200 MHz after a restart.
 
-Cores with battery-backed SRAM load it when you open a game. Use **Save cartridge** to save it on demand. Retro-Go also saves it when exiting a game and every 90 seconds during play. **Save state** and **Load state** handle emulator snapshots on cores that provide them. Saves and mappings live under `/openosc/games/saves` and `/openosc/games/controls`. Choose **Back to OpenOSC** in the pause menu or press F4 in the library to restart into OpenOSC.
+Cores with battery-backed SRAM load it when you open a game. Use **Save cartridge** to save it on demand. Retro-Go also saves it when exiting a game and every 90 seconds during play. Choose **Back to OpenOSC** in the pause menu or press F4 in the library to restart into OpenOSC.
+
+**Save state** takes a snapshot of the running game on cores that support it. Hold **MENU**, choose **Load state**, then use **Up/Down** to select a numbered version and **MENU** or **F1** to load it. **F2** goes back. After loading, press **F2** in the pause menu to resume. The list shows up to two readable versions per game and emulator, newest first. If you load **Previous** and save again, the new snapshot replaces the other slot and keeps the version you chose.
+
+The two slots live under `/openosc/games/saves/a` and `/openosc/games/saves/b`. Each has a generation number and CRC checks for its header and contents. To keep an older version indefinitely, copy both folders to your PC from Recovery before making more saves. Mappings live under `/openosc/games/controls`.
 
 Hold the power button for two seconds to shut down from a game or menu. Retro-Go saves cartridge data and flushes storage before switching off.
 

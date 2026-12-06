@@ -41,9 +41,6 @@ static uint16_t dmg_pal[4][4] = {
 
 static int dmg_selected_pal = 0;
 
-static byte *vdest;
-
-
 /**
  * Helper macros
  */
@@ -480,7 +477,6 @@ static inline void spr_scan(int ns)
 
 static inline void lcd_beginframe()
 {
-	vdest = fb.ptr;
 	WY = R_WY;
 }
 
@@ -493,15 +489,17 @@ void lcd_reset()
 
 static inline void lcd_renderline()
 {
-	if (!fb.enabled)
+	const int SL = R_LY;
+	if (!fb.enabled || SL >= fb.h)
 		return;
 
 	if (!(R_LCDC & 0x80))
 		return; /* should not happen... */
 
-	int SX, SY, SL, NS;
-
-	SL = R_LY;
+	int SX, SY, NS;
+	/* A loaded state can resume at any scanline. Derive the destination
+	 * from the restored LCD register for every row. */
+	byte *vdest = fb.ptr + SL * fb.pitch;
 	SX = R_SCX;
 	SY = (R_SCY + SL) & 0xff;
 	S = SX >> 3;
@@ -548,8 +546,6 @@ static inline void lcd_renderline()
 		for (int i = 0; i < 160; ++i)
 			dst[i] = PAL[BUF[i]];
 	}
-
-	vdest += fb.pitch;
 }
 
 static inline void pal_update(byte i)

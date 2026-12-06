@@ -24,7 +24,7 @@ static byte cart[128 * 1024];
 static uint32_t phase;
 extern int lcd_latched_wy;
 
-const byte *rom_loadbank(unsigned bank, unsigned pinned)
+static const byte *load_bank(unsigned bank, unsigned pinned, int keep_live_map)
 {
     if (!bank) return fixed_bank;
     unsigned victim = 0, oldest = 0;
@@ -38,6 +38,7 @@ const byte *rom_loadbank(unsigned bank, unsigned pinned)
             break;
         }
         const unsigned elapsed = age - cache[i].age;
+        if (keep_live_map && (cache[i].bytes == mbc.rmap[0] || cache[i].bytes == mbc.rmap[4])) continue;
         if (cache[i].bank != pinned && elapsed >= oldest) {
             victim = i;
             oldest = elapsed;
@@ -46,10 +47,18 @@ const byte *rom_loadbank(unsigned bank, unsigned pinned)
     if (rom_error || host.read_rom(host.context, bank * BankBytes, cache[victim].bytes, BankBytes)) {
         rom_error = 1;
         memset(cache[victim].bytes, 0xff, BankBytes);
+        /* Never publish an incomplete read as a cache hit on retry. */
+        cache[victim].bank = (unsigned)-1;
+        return cache[victim].bytes;
     }
     cache[victim].bank = bank;
     cache[victim].age = ++age;
     return cache[victim].bytes;
+}
+
+const byte *rom_loadbank(unsigned bank, unsigned pinned)
+{
+    return load_bank(bank, pinned, 0);
 }
 
 uint32_t cart_seconds(void)
@@ -114,7 +123,6 @@ enum RgResult rg_open(const RgHost *services, uint32_t bytes)
     rom.name[16] = 0;
     rom.checksum = h[0x14e] | (h[0x14f] << 8);
 
-    /* lcd_reset derives its scanline destination from fb immediately. */
     fb = (struct fb){ .ptr = (byte *)pixels, .w = GB_WIDTH, .h = GB_HEIGHT,
                       .pitch = GB_WIDTH * sizeof(uint16_t), .format = GB_PIXEL_565_LE, .enabled = 1 };
     hw_reset();
@@ -216,6 +224,15 @@ enum RgResult rg_load(enum RgSaveKind kind, const void *data, uint32_t size)
             s->lcd.cycles < -128 || s->lcd.cycles > 228 || s->hi[RI_LY] > 153 ||
             (unsigned)s->latched_wy > 255 || s->snd.cycles >= 4096 || !valid_rtc(&s->rtc))
             return RG_BAD_SAVE;
+        /* Acquire both banks before changing any live registers or RAM. */
+        if (rom_error) return RG_ROM_IO;
+        const unsigned low = lower_rom_bank(s->model, s->rom_bank);
+        load_bank(low, 0, 1);
+        if (!rom_error) load_bank((unsigned)s->rom_bank % mbc.romsize, low, 1);
+        if (rom_error) {
+            rom_error = 0;
+            return RG_ROM_IO;
+        }
         phase = s->phase;
         cpu = s->cpu;
         hw = s->hw;

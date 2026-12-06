@@ -15,6 +15,8 @@ using Bytes = std::vector<uint8_t>;
 using retrogo::SaveCheckpoint;
 using retrogo::SavePair;
 using retrogo::SaveStatus;
+using retrogo::SaveSlot;
+using retrogo::SaveVersion;
 constexpr const char *targetPath = "/save/a/gb.sram";
 const SavePair pair("/save", "gb", 42, "sram");
 FATFS fs{};
@@ -25,6 +27,8 @@ constexpr LBA_t Sync = (LBA_t)-1;
 std::vector<Write> writes;
 bool trace;
 LBA_t corruptSector = (LBA_t)-1;
+LBA_t unreadableSector = (LBA_t)-1;
+unsigned readsUntilFailure = 0;
 
 void remount() {
     assert(f_mount(nullptr, "", 0) == FR_OK);
@@ -139,13 +143,101 @@ void preallocatedNorCuts(const Bytes &original, const Bytes &previous, const Byt
     remount();
     expect(next);
 }
-LBA_t sectorAt(unsigned index) {
+LBA_t sectorAt(unsigned index, const char *path = targetPath) {
     FIL file{};
-    assert(f_open(&file, targetPath, FA_READ) == FR_OK);
+    assert(f_open(&file, path, FA_READ) == FR_OK);
     assert(f_lseek(&file, index * sectorSize + 1) == FR_OK);
     const auto sector = file.sect;
     assert(sector && f_close(&file) == FR_OK);
     return sector;
+}
+void checkStateVersions(unsigned sectorBytes) {
+    format(sectorBytes);
+    for (const char *name : {"/openosc", "/openosc/games", retrogo::SavesPath,
+                            "/openosc/games/saves/a", "/openosc/games/saves/b"})
+        assert(f_mkdir(name) == FR_OK);
+    const SavePair state(retrogo::SavesPath, "gb", 42, "state");
+    const SavePair otherRom(retrogo::SavesPath, "gb", 43, "state");
+    const Bytes first(12000, 0x11), second(13000, 0x22), third(14000, 0x33);
+    SaveVersion versions[2];
+    Bytes buffer(16000);
+    uint32_t bytes = 0;
+    const auto expectVersion = [&](const SaveVersion &v, const Bytes &expected) {
+        assert(state.loadVersion(v, buffer.data(), buffer.size(), bytes) == SaveStatus::Ok);
+        assert(bytes == expected.size() && std::equal(expected.begin(), expected.end(), buffer.begin()));
+    };
+    assert(state.versions(versions) == SaveStatus::Empty && versions[0].slot == SaveSlot::Automatic);
+    assert(state.write(first.data(), first.size()) == SaveStatus::Ok);
+    assert(state.versions(versions) == SaveStatus::Ok && versions[1].slot == SaveSlot::Automatic);
+    const auto savedFirst = versions[0];
+    assert(savedFirst.slot == SaveSlot::A && savedFirst.generation == 1);
+    expectVersion(savedFirst, first);
+    assert(state.write(second.data(), second.size()) == SaveStatus::Ok);
+    assert(otherRom.versions(versions) == SaveStatus::Empty);
+    assert(state.versions(versions) == SaveStatus::Ok);
+    const auto savedSecond = versions[0];
+    assert(savedSecond.slot == SaveSlot::B && savedSecond.generation == 2);
+    expectVersion(versions[1], first);
+    expectVersion(savedSecond, second);
+
+    // Fail the newest payload read after both files already passed selection.
+    // Automatic loads retry. An exact choice must return the I/O error.
+    const auto secondSector = sectorAt(1, "/openosc/games/saves/b/gb-0000002A.state");
+    unreadableSector = secondSector;
+    readsUntilFailure = 1;
+    assert(state.loadVersion(savedSecond, buffer.data(), buffer.size(), bytes) == SaveStatus::Io && bytes == 0);
+    readsUntilFailure = 2;
+    assert(state.load(buffer.data(), buffer.size(), bytes) == SaveStatus::Ok);
+    assert(bytes == first.size() && std::equal(first.begin(), first.end(), buffer.begin()));
+    unreadableSector = Sync;
+
+    // When the user resumes the older version, replacing the newer slot must
+    // preserve that working version at every sector-write boundary.
+    const auto original = disk;
+    writes.clear();
+    trace = true;
+    assert(state.write(third.data(), third.size(), savedFirst.slot) == SaveStatus::Ok);
+    trace = false;
+    const auto complete = disk;
+    disk = original;
+    for (const auto &write : writes) {
+        if (write.lba == Sync) continue;
+        remount();
+        expectVersion(savedFirst, first);
+        std::copy(write.data.begin(), write.data.end(), disk.begin() + size_t(write.lba) * sectorSize);
+    }
+    assert(disk == complete);
+    remount();
+    assert(state.versions(versions) == SaveStatus::Ok);
+    assert(versions[0].generation == 3 && versions[0].slot == savedSecond.slot);
+    expectVersion(versions[0], third);
+    expectVersion(versions[1], first);
+    assert(state.loadVersion(savedSecond, buffer.data(), buffer.size(), bytes) == SaveStatus::Damaged && bytes == 0);
+
+    // A repeat save while pinned to the older copy must actually publish and
+    // verify before the caller clears its protection of that copy.
+    assert(state.write(third.data(), third.size(), savedFirst.slot) == SaveStatus::Ok);
+    assert(state.versions(versions) == SaveStatus::Ok && versions[0].generation == 4);
+    expectVersion(savedFirst, first);
+
+    // Manual repeat save repairs a missing/damaged sibling even if the
+    // running game serializes to exactly the surviving bytes.
+    disk = original;
+    disk[size_t(secondSector) * sectorSize + 19] ^= 0x80;
+    remount();
+    assert(state.versions(versions) == SaveStatus::Ok && versions[1].slot == SaveSlot::Automatic);
+    expectVersion(versions[0], first);
+    assert(state.loadVersion(savedSecond, buffer.data(), buffer.size(), bytes) == SaveStatus::Damaged && !bytes);
+    assert(state.write(first.data(), first.size(), savedFirst.slot) == SaveStatus::Ok);
+    assert(state.versions(versions) == SaveStatus::Ok && versions[1].slot != SaveSlot::Automatic);
+    expectVersion(versions[0], first);
+    expectVersion(versions[1], first);
+    // Repair can legitimately reuse the damaged generation number. A stale
+    // menu choice for the former contents still cannot open the repaired file.
+    assert(versions[0].generation == savedSecond.generation && versions[0].slot == savedSecond.slot);
+    assert(state.loadVersion(savedSecond, buffer.data(), buffer.size(), bytes) == SaveStatus::Damaged && !bytes);
+    std::printf("state generations %u B sectors: exact selection, isolation, interrupted writes, fallback and repair verified\n",
+                sectorBytes);
 }
 void check(unsigned sectorBytes) {
     format(sectorBytes);
@@ -232,6 +324,8 @@ extern "C" DSTATUS disk_initialize(BYTE drive) { return drive ? STA_NOINIT : 0; 
 extern "C" DSTATUS disk_status(BYTE drive) { return disk_initialize(drive); }
 extern "C" DRESULT disk_read(BYTE drive, BYTE *out, LBA_t lba, UINT count) {
     if (drive || uint64_t(lba) + count > disk.size() / sectorSize) return RES_PARERR;
+    if (readsUntilFailure && unreadableSector >= lba && unreadableSector - lba < count && --readsUntilFailure == 0)
+        return RES_ERROR;
     std::memcpy(out, disk.data() + size_t(lba) * sectorSize, size_t(count) * sectorSize);
     return RES_OK;
 }
@@ -262,4 +356,6 @@ extern "C" DRESULT disk_ioctl(BYTE drive, BYTE command, void *out) {
 int main() {
     check(512);
     check(4096);
+    checkStateVersions(512);
+    checkStateVersions(4096);
 }
