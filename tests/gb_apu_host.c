@@ -82,6 +82,30 @@ static void wave(byte level)
     sound_write(RI_NR30, 0x80); sound_write(RI_NR32, level);
     sound_write(RI_NR33, 0); sound_write(RI_NR34, 0x87); /* 256 Hz */
 }
+
+static void test_constant_wave_pcm(void)
+{
+    reset();
+    hw.cgb = 1; /* CGB software may edit wave RAM while the channel runs. */
+    sound_write(RI_NR51, 0x44);
+    for (unsigned r = 0x30; r <= 0x3f; ++r) sound_write(r, 0x77);
+    sound_write(RI_NR30, 0x80);
+    sound_write(RI_NR32, 0x20);
+    sound_write(RI_NR33, 0xff);
+    sound_write(RI_NR34, 0x87);
+    sound_begin(pcm, 1);
+    sound_advance(48);
+    sound_write(RI_NR32, 0); /* Sampled voice gates a constant waveform. */
+    sound_advance(18);
+    sound_write(RI_NR32, 0x20);
+    sound_write(0x31, 0x7f); /* At tick 67, wave index 3 fetches this F. */
+    sound_write(RI_NR33, 0); /* After that fetch the timer runs slowly. */
+    sound_advance(62);
+    /* DAC values for the 128 clocks: 0 x 1, 7 x 47, muted x 18,
+     * 7 x 1, 15 x 61. The initial analog capacitor is empty. */
+    check(sound_end() == 1 && pcm[0] == -1746,
+          "constant max-rate wave preserves latched sample, phase, level and RAM writes");
+}
 static void test_wave_and_noise(void)
 {
     wave(0x20); capture(pcm, 8192);
@@ -153,7 +177,8 @@ static void test_timing_and_bounds(void)
 int main(void)
 {
     check(sizeof(struct snd) == 24, "v1 saved sound structure retains exact size");
-    test_square_and_routes(); test_wave_and_noise(); test_modulation(); test_timing_and_bounds();
+    test_square_and_routes(); test_wave_and_noise(); test_constant_wave_pcm();
+    test_modulation(); test_timing_and_bounds();
     printf("PASS: %u APU checks; square 512 Hz, wave 256 Hz, four channels, mono 16384 Hz\n", checks);
     return 0;
 }

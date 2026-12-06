@@ -134,17 +134,38 @@ static void emit_sample(void)
     audio.integral = 0;
     audio.sample_cycles = 0;
 }
+
+/* At maximum rate CH3 can fetch once per timing unit. Sampled voices often
+ * fill wave RAM with a constant and modulate the output with register writes.
+ * The RAM and period stay fixed during a sound_clock call: writes flush first. */
+static byte constant_wave_at_max_rate(void)
+{
+    if (!(snd.active & 4) || R_NR33 != 0xff || (R_NR34 & 7) != 7) return 0xff;
+    const byte value = REG(0x30);
+    if ((value >> 4) != (value & 15)) return 0xff;
+    for (unsigned r = 0x31; r <= 0x3f; ++r)
+        if (REG(r) != value) return 0xff;
+    return value & 15;
+}
+
 void sound_clock(void)
 {
     unsigned remaining = sound_pending;
+    if (!remaining) return;
     sound_pending = 0;
+    const byte constant_wave = constant_wave_at_max_rate();
     while (remaining) {
+        /* A trigger preserves the last latched sample. Process its first
+         * real fetch normally if that sample differs from the constant. */
+        const unsigned batch_wave = (snd.active & 4) && audio.timer[2] == 1 &&
+                                    audio.wave_sample == constant_wave;
+        const unsigned timed = batch_wave ? snd.active & ~4u : snd.active;
         unsigned step = SampleCycles - audio.sample_cycles;
         if (R_NR52 & 128) {
             const unsigned sequence = SequencerCycles - snd.cycles;
             if (sequence < step) step = sequence;
             for (unsigned ch = 0; ch < 4; ++ch) {
-                if (!(snd.active & (1u << ch)) || (ch == 3 && (R_NR43 >> 4) >= 14)) continue;
+                if (!(timed & (1u << ch)) || (ch == 3 && (R_NR43 >> 4) >= 14)) continue;
                 if (!audio.timer[ch]) audio.timer[ch] = period(ch);
                 if (audio.timer[ch] < step) step = audio.timer[ch];
             }
@@ -155,8 +176,9 @@ void sound_clock(void)
         remaining -= step;
         if (R_NR52 & 128) {
             snd.cycles += step;
+            if (batch_wave) audio.wave_pos = (audio.wave_pos + step) & 31;
             for (unsigned ch = 0; ch < 4; ++ch) {
-                if (!(snd.active & (1u << ch)) || (ch == 3 && (R_NR43 >> 4) >= 14)) continue;
+                if (!(timed & (1u << ch)) || (ch == 3 && (R_NR43 >> 4) >= 14)) continue;
                 audio.timer[ch] -= step;
                 if (audio.timer[ch]) continue;
                 audio.timer[ch] = period(ch);
