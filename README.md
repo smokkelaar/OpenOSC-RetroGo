@@ -1,5 +1,7 @@
 # OpenOSC-RetroGo
 
+> **Questions about this repository?** Join [Server of Smokkelaar](https://discord.gg/XTkCwmTa97) and use `#openosc`. Dutch and English are welcome.
+
 My nephew loves playing with my scopemeter, so I put together this build to give him a few retro games to try. It's just a little side project for fun.
 
 The build combines OpenOSC and Retro-Go for the ZT703S and ZT706S. It installs through stock OpenOSC Recovery and loads emulator cores from the scopemeter's FAT volume.
