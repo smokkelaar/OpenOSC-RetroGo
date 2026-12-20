@@ -6,6 +6,21 @@
 
 int main() {
     using namespace retrogo;
+    assert(audioStartTestTone());
+    assert(!audioStartTestTone());
+    assert(audioQueued() == 3840);
+    unsigned rising[2]{};
+    int last = 0;
+    for (unsigned i = 0; i < 3840; ++i) {
+        int v = int(audioTestNextCode()) - 2048;
+        assert(v >= -64 && v <= 64);
+        if (i >= 1792 && i < 2048) assert(v == 0);
+        if (last <= 0 && v > 0) ++rising[i / 2048];
+        last = v;
+    }
+    assert(rising[0] == 56 && rising[1] == 112);
+    assert(audioQueued() == 0 && audioTestNextCode() == 2048);
+    audioStop();
     std::array<int16_t, AudioQueueCapacity + 16> input{};
     input.fill(32767);
     assert(!audioRunning());

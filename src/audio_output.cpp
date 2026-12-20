@@ -184,4 +184,30 @@ bool audioTestClock(uint32_t timerHz) { return configureClock(timerHz); }
 uint32_t audioTestNextReload() { return nextReload(); }
 #endif
 #endif // ZT703S hardware or host queue tests
+
+bool audioStartTestTone() {
+    if (audioRunning() || !audioStart()) return false;
+    // Two short, gently ramped notes at 512 and 1024 Hz. Send through
+    // the same queue and gain as game audio, independent of USB and ROMs.
+    constexpr int16_t wave[] = {0, 1598, 3135, 4551, 5793, 6811, 7568, 8035,
+                               8192, 8035, 7568, 6811, 5793, 4551, 3135, 1598};
+    constexpr unsigned count = 3840;
+    static_assert(count <= AudioQueueCapacity && count >= AudioPrebufferSamples);
+    int16_t block[64];
+    for (unsigned base = 0; base < count; base += 64) {
+        for (unsigned i = 0; i < 64; ++i) {
+            const unsigned pos = base + i;
+            const unsigned t = pos % 2048;
+            const unsigned phase = (pos < 2048 ? t : t * 2) % 32;
+            const int amplitude = t < 128 ? int(t) : t < 1664 ? 128 :
+                                  t < 1792 ? int(1792 - t) : 0;
+            block[i] = int16_t((phase < 16 ? 1 : -1) * wave[phase % 16] * amplitude / 128);
+        }
+        if (audioSubmit(block, 64) != 64) {
+            audioStop();
+            return false;
+        }
+    }
+    return true;
+}
 }

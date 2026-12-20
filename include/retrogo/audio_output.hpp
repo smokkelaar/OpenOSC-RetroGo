@@ -18,6 +18,8 @@ bool audioRunning();
 // Nonblocking. Returns the accepted prefix; excess samples are dropped.
 unsigned audioSubmit(const int16_t *samples, unsigned count);
 unsigned audioQueued();
+// Manual, bounded check of the game DAC path. Stop after the buffer drains.
+bool audioStartTestTone();
 
 #ifdef RETROGO_AUDIO_TEST
 // Test the production queue and timer arithmetic without peripheral access.

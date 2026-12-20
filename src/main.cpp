@@ -2,6 +2,7 @@
 #include "retrogo/auto_state_timer.hpp"
 #include "retrogo/controls.hpp"
 #include "retrogo/game_volume.hpp"
+#include "retrogo/generator_setting.hpp"
 #include "retrogo/media.hpp"
 #include "retrogo/module.hpp"
 #include "retrogo/profile.hpp"
@@ -216,6 +217,11 @@ private:
     unsigned audioLead_ = UsbPcmLead;
     bool ready_ = false, redraw_ = true, releasedToResume_ = true;
     bool generatorEnabled_ = false, generatorPlaying_ = false, skippedVideo_ = false;
+#if OPENOSC_BOARD == 703
+    bool testingGenerator_ = false;
+    bool toneHigh_ = false, toneLow_ = false;
+    uint32_t toneStarted_ = 0;
+#endif
     bool producedPcm_ = false;
     uint32_t lastGamePresentMs_ = 0;
     GameVolume volume_;
@@ -294,6 +300,14 @@ void App::settingsView(View &view) {
     } else {
         view.row(usbRow, "USB audio needs 200 MHz", "Off", false);
     }
+#if OPENOSC_BOARD == 703
+    if (settingChoice_ == GeneratorAudio) {
+        view.footer(generatorEnabled_ ? "MENU Off   F3 Test tones   F2 Back" :
+                                        "MENU Enable and save   F2 Back",
+                    *notice_ ? notice_ : "Powered AUX only. Disconnect test leads.");
+        return;
+    }
+#endif
     view.footer("MENU Select   F2 Back", notice_);
 }
 
@@ -344,6 +358,10 @@ void App::render() {
         view.start("Choose emulator", romName_);
         view.row(0, chosen_.id, "", true);
         view.row(1, "Game audio", chosen_.abi >= 4 ? "Available" : "Silent", false);
+#if OPENOSC_BOARD == 703
+        if (chosen_.abi >= 4)
+            view.row(2, "Generator audio", generatorEnabled_ ? "On" : "Off", false);
+#endif
         view.footer("UP/DOWN Core  MENU Play  F2 Back  F3 Controls", notice_);
         break;
     case Page::Pause:
@@ -873,11 +891,30 @@ void App::openSettings(Page parent) {
 }
 
 void App::settingsKeys(uint32_t keys) {
+#if OPENOSC_BOARD == 703
+    if (testingGenerator_) {
+        audioStop();
+        testingGenerator_ = false;
+    }
+#endif
     if (keys & Keypad::F2) {
         page_ = menuParent_;
         return;
     }
 #if OPENOSC_BOARD == 703
+    if (settingChoice_ == GeneratorAudio && (keys & Keypad::F3)) {
+        if (!generatorEnabled_) {
+            notice_ = "Press MENU to enable generator audio first.";
+        } else if (audioStartTestTone()) {
+            toneStarted_ = Board::milliseconds();
+            toneHigh_ = toneLow_ = false;
+            testingGenerator_ = true;
+            notice_ = "Testing generator output...";
+        } else {
+            notice_ = "Could not start generator test.";
+        }
+        return;
+    }
     step(settingChoice_, SettingCount, keys);
 #else
     step(settingChoice_, GeneratorAudio, keys);
@@ -892,7 +929,11 @@ void App::settingsKeys(uint32_t keys) {
             return;
         }
         generatorEnabled_ = !generatorEnabled_;
-        notice_ = generatorEnabled_ ? "Use gb with an active speaker line input." : "Generator audio off.";
+        if (!ready_ || GeneratorSetting().save(generatorEnabled_) != SaveStatus::Ok)
+            notice_ = "Not saved. Check setting after restart.";
+        else
+            notice_ = generatorEnabled_ ? "Saved. Use gb and a powered AUX input." :
+                                          "Generator audio off. Saved.";
     } else {
         const auto active = ClockControl::activeMode();
         clockChoice_ = 0;
@@ -1124,6 +1165,24 @@ void App::gameFrame(uint32_t now) {
 }
 
 void App::poll(uint32_t now) {
+#if OPENOSC_BOARD == 703
+    if (testingGenerator_) {
+        // Check the latched conversion, not the sample scheduled for later.
+        // This verifies the digital path only, not the contacts or amplifier.
+        const uint32_t code = DAC2->DOR1 & 0xfff;
+        toneHigh_ |= code >= 2080;
+        toneLow_ |= code <= 2016;
+        const bool drained = audioQueued() == 0;
+        if (drained || now - toneStarted_ >= 500) {
+            audioStop();
+            testingGenerator_ = false;
+            notice_ = !drained ? "DAC timer stalled. Restart Retro-Go." :
+                      toneHigh_ && toneLow_ ? "DAC data OK. F3 repeats both tones." :
+                                              "DAC data not confirmed. F3 retries.";
+            redraw_ = true;
+        }
+    }
+#endif
     if (usbWaitingSupply_ && (PWR->CR3 & PWR_CR3_USB33RDY)) {
         startUsbAtActiveClock();
         if (page_ == Page::Settings) redraw_ = true;
@@ -1195,6 +1254,9 @@ void App::run() {
     if (!video_.initialize()) SystemReset::now();
     battery_.initialize();
     ready_ = initializeStorage();
+#if OPENOSC_BOARD == 703
+    generatorEnabled_ = ready_ && GeneratorSetting().enabled();
+#endif
     loadBrightness();
     countRoms();
     if (ready_ && fs_.refreshFree() && fs_.freeBytes() < 16384) notice_ = "Disk is low on free space.";

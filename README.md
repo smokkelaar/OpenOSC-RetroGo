@@ -112,9 +112,16 @@ the signal generator port on the side. Install the matching combined firmware
 and `gb.rgc` together. Existing cartridge saves stay with the same core ID.
 In the game library press F2, select **Generator audio** and press MENU to
 switch it on. Choose **gb** when starting the game. You can also reach this
-setting by holding MENU during a game and choosing **Settings**. The output
-is off on power-up and pauses with the game. Other cores, including
-`tgbdual`, play silently.
+setting by holding MENU during a game and choosing **Settings**. The first
+boot defaults to Off. Retro-Go remembers your choice in the controls folder.
+Only a running game with audio or a manual speaker test drives the jack.
+Other cores, including `tgbdual`, play silently. If **gb** says **Silent**,
+replace the older `gb.rgc` with the audio-capable module.
+
+With **Generator audio** selected and On, press **F3** to play two short
+tones. **DAC data OK** confirms that the timer drained the queue and the DAC
+data register changed. Check the physical contacts, cable and speaker
+separately. The test bypasses game volume. Begin at low speaker volume.
 
 Use the signal generator output and its ground with the **AC-coupled line
 input** of a powered speaker. If using a cable adapter for a DC-coupled input,

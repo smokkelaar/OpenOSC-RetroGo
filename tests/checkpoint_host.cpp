@@ -1,4 +1,5 @@
 #include "retrogo/saves.hpp"
+#include "retrogo/generator_setting.hpp"
 #include "openosc/platform/board.hpp"
 #include "openosc/platform/watchdog.hpp"
 #include "openosc/update/crc32.hpp"
@@ -479,7 +480,34 @@ extern "C" DRESULT disk_ioctl(BYTE drive, BYTE command, void *out) {
     return RES_OK;
 }
 
+void checkGeneratorSetting(unsigned bytes) {
+    format(bytes);
+    retrogo::GeneratorSetting setting("/save");
+    assert(!setting.enabled());
+    assert(setting.save(true) == SaveStatus::Ok);
+    remount();
+    assert(setting.enabled());
+    assert(setting.save(false) == SaveStatus::Ok);
+    remount();
+    assert(!setting.enabled());
+    assert(setting.save(true) == SaveStatus::Ok);
+    FIL file{};
+    assert(f_open(&file, "/save/a/genaudio.cfg", FA_WRITE) == FR_OK);
+    assert(f_lseek(&file, f_size(&file)-1) == FR_OK);
+    UINT done;
+    const uint8_t bad = 2;
+    assert(f_write(&file, &bad, 1, &done) == FR_OK && done == 1);
+    assert(f_close(&file) == FR_OK);
+    remount();
+    assert(!setting.enabled());
+    assert(setting.save(true) == SaveStatus::Ok && setting.enabled());
+    assert(setting.save(false) == SaveStatus::Ok && !setting.enabled());
+    std::printf("Generator preference: %u-byte sectors passed\n", bytes);
+}
+
 int main() {
+    checkGeneratorSetting(512);
+    checkGeneratorSetting(4096);
     check(512);
     check(4096);
     checkStateVersions(512);
