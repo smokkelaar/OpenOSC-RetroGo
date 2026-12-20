@@ -96,8 +96,14 @@ void draw(const Track &t, bool output) {
         unsigned stage=pos/t.section;
         layers=stage==0?2:stage==1?4:stage==2?8:12;
     }
-    number(180,59,layers,2,white); text(196,59,"LAYERS",1,gray);
-    number(258,59,t.bpm,3,white); text(283,59,"BPM",1,gray);
+    if(layers) {
+        number(180,59,layers,2,white); text(196,59,"LAYERS",1,gray);
+    }
+    if(t.bpm) {
+        number(258,59,t.bpm,3,white); text(283,59,"BPM",1,gray);
+    } else {
+        number(258,59,(t.frames+32)/64,2,white); text(277,59,"SEC",1,gray);
+    }
     box(12,76,296,65,panel);
     for(int j=0;j<4;j++) box(16,86+15*j,288,1,0x1949);
     for(unsigned b=0;b<32;b++) {
