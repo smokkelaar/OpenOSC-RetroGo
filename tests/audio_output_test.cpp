@@ -23,6 +23,21 @@ int main() {
     audioStop();
     std::array<int16_t, AudioQueueCapacity + 16> input{};
     input.fill(32767);
+    // Entering a menu should clear old game samples without floating PA6.
+    audioQuiet();
+    assert(!audioRunning());
+    assert(audioStart());
+    assert(audioSubmit(input.data(), input.size()) == AudioQueueCapacity);
+    assert(audioTestNextCode() > 2048);
+    audioQuiet();
+    assert(audioRunning() && audioQueued() == 0);
+    for (unsigned i = 0; i < AudioSampleRate; ++i) assert(audioTestNextCode() == 2048);
+    assert(audioStartTestTone());
+    assert(!audioStartTestTone());
+    audioQuiet();
+    assert(audioRunning() && audioTestNextCode() == 2048);
+    audioStop();
+
     assert(!audioRunning());
     assert(audioSubmit(input.data(), input.size()) == 0);
     assert(audioStart());

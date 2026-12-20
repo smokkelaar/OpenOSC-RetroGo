@@ -2,6 +2,7 @@
 #include <atomic>
 #ifndef RETROGO_AUDIO_TEST
 #include "openosc/platform/board.hpp"
+#include "openosc/platform/critical_section.hpp"
 #include "openosc/platform/interrupts.hpp"
 #endif
 
@@ -9,6 +10,7 @@ namespace retrogo {
 #if !defined(RETROGO_AUDIO_TEST) && OPENOSC_BOARD != 703
 bool audioStart() { return false; }
 void audioStop() {}
+void audioQuiet() {}
 bool audioRunning() { return false; }
 unsigned audioSubmit(const int16_t *, unsigned) { return 0; }
 unsigned audioQueued() { return 0; }
@@ -161,6 +163,13 @@ bool audioStart() {
 #endif
 }
 
+void audioQuiet() {
+#ifndef RETROGO_AUDIO_TEST
+    const openosc::CriticalSection lock;
+#endif
+    clearQueue();
+}
+
 void audioStop() {
 #if !defined(RETROGO_AUDIO_TEST) && OPENOSC_BOARD == 703
     if (audioRunning()) {
@@ -186,7 +195,7 @@ uint32_t audioTestNextReload() { return nextReload(); }
 #endif // ZT703S hardware or host queue tests
 
 bool audioStartTestTone() {
-    if (audioRunning() || !audioStart()) return false;
+    if (audioQueued() || !audioStart()) return false;
     // Two short, gently ramped notes at 512 and 1024 Hz. Send through
     // the same queue and gain as game audio, independent of USB and ROMs.
     constexpr int16_t wave[] = {0, 1598, 3135, 4551, 5793, 6811, 7568, 8035,

@@ -3,6 +3,7 @@
 #include "retrogo/controls.hpp"
 #include "retrogo/game_volume.hpp"
 #include "retrogo/generator_setting.hpp"
+#include "retrogo/menu_music.hpp"
 #include "retrogo/media.hpp"
 #include "retrogo/module.hpp"
 #include "retrogo/profile.hpp"
@@ -127,7 +128,7 @@ private:
     enum class Page { Library, Cores, Playing, Pause, States, StateDelete, AutoInterval, Controls, Capture, Confirm, Settings, Brightness, CpuClock };
     enum class Exit { None, Close, Restart, PowerOff };
     enum PauseAction { Resume, Mapping, Settings, SaveCart, SaveState, LoadState, Close, Restart, PauseCount };
-    enum Setting { Brightness, CpuClock, GeneratorAudio, SettingCount };
+    enum Setting { Brightness, CpuClock, GeneratorAudio, MenuLevel, SettingCount };
     static constexpr const char *PauseLabels[PauseCount] = {
         "Resume", "Controls / Button mapping", "Settings", "Save cartridge", "Save state", "Load state",
         "Close game", "Back to OpenOSC"
@@ -221,6 +222,11 @@ private:
     bool testingGenerator_ = false;
     bool toneHigh_ = false, toneLow_ = false;
     uint32_t toneStarted_ = 0;
+    MenuMusic music_;
+    uint8_t menuLevel_ = 40;
+    void serviceMenuAudio();
+    void changeMusic(int direction, bool store);
+    char musicNotice_[48]{};
 #endif
     bool producedPcm_ = false;
     uint32_t lastGamePresentMs_ = 0;
@@ -290,6 +296,9 @@ void App::settingsView(View &view) {
 #if OPENOSC_BOARD == 703
     view.row(GeneratorAudio, "Generator audio", generatorEnabled_ ? "On" : "Off",
              settingChoice_ == GeneratorAudio);
+    char musicLevel[10];
+    std::snprintf(musicLevel, sizeof musicLevel, "%u%%", unsigned(menuLevel_));
+    view.row(MenuLevel, "Menu music", musicLevel, settingChoice_ == MenuLevel);
     constexpr unsigned usbRow = SettingCount;
 #else
     constexpr unsigned usbRow = GeneratorAudio;
@@ -301,6 +310,12 @@ void App::settingsView(View &view) {
         view.row(usbRow, "USB audio needs 200 MHz", "Off", false);
     }
 #if OPENOSC_BOARD == 703
+    if (settingChoice_ == MenuLevel) {
+        view.footer("LEFT/RIGHT Level   MENU Save   F2 Back",
+                    *notice_ ? notice_ : generatorEnabled_ ? "0% is quiet. Game volume is separate." :
+                                                            "Enable Generator audio to listen.");
+        return;
+    }
     if (settingChoice_ == GeneratorAudio) {
         view.footer(generatorEnabled_ ? "MENU Off   F3 Test tones   F2 Back" :
                                         "MENU Enable and save   F2 Back",
@@ -634,6 +649,7 @@ void App::launch() {
 }
 
 void App::resume() {
+    audioQuiet();
     if (generatorEnabled_ && core_.info().abi >= 4) {
         generatorPlaying_ = audioStart();
         if (!generatorPlaying_) {
@@ -658,7 +674,7 @@ void App::resume() {
 }
 
 void App::stopGameAudio() {
-    audioStop();
+    audioQuiet();
     generatorPlaying_ = false;
     audioLead_ = UsbPcmLead;
     usbPcmReset();
@@ -685,6 +701,7 @@ void App::finish(Exit exit, bool preserve) {
 }
 
 void App::leave(Exit exit) {
+    audioStop();
     if (!fs_.unmount()) {
         notice_ = "Storage sync failed. Retry before leaving.";
         return;
@@ -890,10 +907,43 @@ void App::openSettings(Page parent) {
     page_ = Page::Settings;
 }
 
+#if OPENOSC_BOARD == 703
+namespace {
+SavePair musicPreference() { return SavePair(ControlsPath, "menubgm", 0, "cfg"); }
+}
+
+void App::serviceMenuAudio() {
+    // When enabled, drive midscale even at 0% instead of floating the AUX input.
+    if (!generatorEnabled_ || testingGenerator_) return;
+    if (!audioRunning() && !audioStart()) {
+        generatorEnabled_ = false;
+        notice_ = "Generator unavailable. Check Settings.";
+        redraw_ = true;
+        return;
+    }
+    constexpr unsigned Block = 128;
+    if (audioQueued() < 1024) {
+        music_.render(samples_, Block, menuLevel_);
+        audioSubmit(samples_, Block);
+    }
+}
+
+void App::changeMusic(int direction, bool store) {
+    menuLevel_ = uint8_t(std::clamp(int(menuLevel_) + 10 * direction, 0, 100));
+    if (store) {
+        const auto result = ready_ ? musicPreference().write(&menuLevel_, 1) : SaveStatus::Io;
+        notice_ = result == SaveStatus::Ok ? "Menu level saved." : "Level not saved.";
+    } else {
+        std::snprintf(musicNotice_, sizeof musicNotice_, "Menu music %u%%", unsigned(menuLevel_));
+        notice_ = musicNotice_;
+    }
+}
+#endif
+
 void App::settingsKeys(uint32_t keys) {
 #if OPENOSC_BOARD == 703
     if (testingGenerator_) {
-        audioStop();
+        audioQuiet();
         testingGenerator_ = false;
     }
 #endif
@@ -905,17 +955,25 @@ void App::settingsKeys(uint32_t keys) {
     if (settingChoice_ == GeneratorAudio && (keys & Keypad::F3)) {
         if (!generatorEnabled_) {
             notice_ = "Press MENU to enable generator audio first.";
-        } else if (audioStartTestTone()) {
+        } else {
+            audioQuiet();
+            if (!audioStartTestTone()) {
+                notice_ = "Could not start generator test.";
+                return;
+            }
             toneStarted_ = Board::milliseconds();
             toneHigh_ = toneLow_ = false;
             testingGenerator_ = true;
             notice_ = "Testing generator output...";
-        } else {
-            notice_ = "Could not start generator test.";
         }
         return;
     }
     step(settingChoice_, SettingCount, keys);
+    if (settingChoice_ == MenuLevel) {
+        const int direction = bool(keys & Keypad::Right) - bool(keys & Keypad::Left);
+        if (direction || (keys & Accept)) changeMusic(direction, keys & Accept);
+        return;
+    }
 #else
     step(settingChoice_, GeneratorAudio, keys);
 #endif
@@ -929,6 +987,7 @@ void App::settingsKeys(uint32_t keys) {
             return;
         }
         generatorEnabled_ = !generatorEnabled_;
+        if (!generatorEnabled_) audioStop();
         if (!ready_ || GeneratorSetting().save(generatorEnabled_) != SaveStatus::Ok)
             notice_ = "Not saved. Check setting after restart.";
         else
@@ -999,6 +1058,7 @@ void App::clockKeys(uint32_t keys) {
 
     // Match OpenOSC's USB clock policy. The emulator is paused; detach the
     // host before retiming and use the actual clock after any recovery.
+    audioStop();
     if (usbReady_) usbAudioStop();
     usbReady_ = usbStreaming_ = false;
     clock_.stop();
@@ -1174,7 +1234,8 @@ void App::poll(uint32_t now) {
         toneLow_ |= code <= 2016;
         const bool drained = audioQueued() == 0;
         if (drained || now - toneStarted_ >= 500) {
-            audioStop();
+            if (drained) audioQuiet();
+            else audioStop();
             testingGenerator_ = false;
             notice_ = !drained ? "DAC timer stalled. Restart Retro-Go." :
                       toneHigh_ && toneLow_ ? "DAC data OK. F3 repeats both tones." :
@@ -1209,6 +1270,14 @@ void App::poll(uint32_t now) {
         }
     }
     const auto keys = input_.pressed();
+#if OPENOSC_BOARD == 703
+    if (generatorEnabled_ && (page_ == Page::Library || page_ == Page::Pause) &&
+        (keys & GameVolume::Keys) && !(keys & ~GameVolume::Keys)) {
+        changeMusic(bool(keys & GameVolume::Up) - bool(keys & GameVolume::Down), false);
+        redraw_ = true;
+        return;
+    }
+#endif
     if (page_ == Page::Pause && !(input_.held() & Keypad::Menu)) releasedToResume_ = true;
     if (!keys) return;
     if (pendingExit_ == Exit::None) notice_ = "";
@@ -1256,6 +1325,10 @@ void App::run() {
     ready_ = initializeStorage();
 #if OPENOSC_BOARD == 703
     generatorEnabled_ = ready_ && GeneratorSetting().enabled();
+    uint8_t level = 0;
+    uint32_t length = 0;
+    if (ready_ && musicPreference().load(&level, 1, length) == SaveStatus::Ok &&
+        length == 1 && level <= 100 && level % 10 == 0) menuLevel_ = level;
 #endif
     loadBrightness();
     countRoms();
@@ -1275,6 +1348,9 @@ void App::run() {
             (previousVoltage != battery_.state().millivolts || previouslyMeasured != battery_.state().measured))
             redraw_ = true;
         poll(now);
+#if OPENOSC_BOARD == 703
+        if (page_ != Page::Playing) serviceMenuAudio();
+#endif
         if (redraw_ && page_ != Page::Playing) render();
         Board::delay(1);
     }

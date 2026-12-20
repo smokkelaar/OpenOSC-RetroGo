@@ -239,3 +239,32 @@ $(BUILD)/test-cores/abi-test.rgc: $(BUILD)/tests/abi.elf $(BUILD)/tests/abi.bin 
 
 abi-fixtures: $(BUILD)/test-cores/abi-test.rgc test-roms
 	printf 'ABI1' > $(BUILD)/test-roms/ABI-Test.lab
+
+# Audio regressions can run independently of the full emulator test suite.
+$(BUILD)/tests/gb-apu: tests/gb_apu_host.c cores/gb/gnuboy/sound.c cores/gb/gnuboy/sound.h
+	@mkdir -p $(@D)
+	$(HOST_CC) -std=c11 -O2 -Icores/gb/gnuboy $(filter %.c,$^) -lm -o $@
+
+$(BUILD)/tests/generator-output: tests/audio_output_test.cpp src/audio_output.cpp include/retrogo/audio_output.hpp
+	@mkdir -p $(@D)
+	$(HOST_CXX) -std=c++17 -O2 -DRETROGO_AUDIO_TEST -Iinclude $(filter %.cpp,$^) -o $@
+
+$(BUILD)/tests/usb-pcm: tests/usb_pcm_test.cpp src/usb_pcm.cpp include/retrogo/usb_pcm.hpp
+	@mkdir -p $(@D)
+	$(HOST_CXX) -std=c++17 -O2 -Iinclude -I$(OPENOSC)/include $(filter %.cpp,$^) -o $@
+
+$(BUILD)/tests/gb-sram-clock: tests/gb_sram_clock.c $(gb_sources)
+	@mkdir -p $(@D)
+	$(HOST_CC) -std=gnu11 -O2 -fno-strict-aliasing -Iinclude -Icores/gb -Icores/gb/gnuboy $^ -lm -o $@
+
+.PHONY: audio-check
+audio-check: $(addprefix $(BUILD)/tests/,menu-music gb-apu generator-output usb-class usb-pcm game-volume checkpoint auto-state-timer gb-sram-clock gb-state-resume)
+	@set -e; for test in $^; do "$$test"; done
+
+$(BUILD)/tests/menu-music: tests/menu_music_test.cpp src/menu_music.cpp src/audio_output.cpp include/retrogo/menu_music.hpp include/retrogo/audio_output.hpp
+	@mkdir -p $(@D)
+	$(HOST_CXX) -std=c++17 -O2 -DRETROGO_AUDIO_TEST -Iinclude $(filter %.cpp,$^) -o $@
+
+$(BUILD)/tests/gb-state-resume: tests/gb_state_resume.c $(gb_sources)
+	@mkdir -p $(@D)
+	$(HOST_CC) -std=gnu11 -O2 -fno-strict-aliasing -Iinclude -Icores/gb -Icores/gb/gnuboy $^ -lm -o $@

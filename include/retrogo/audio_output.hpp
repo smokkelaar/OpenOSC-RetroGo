@@ -10,15 +10,17 @@ inline constexpr unsigned AudioPrebufferSamples = 512;
 // not the built-in DMM buzzer. Use AC coupling and an external powered speaker
 // or amplifier; this is not a headphone/speaker power output. ZT706S returns
 // false without touching PA6 (its power key).
-// Call these from the foreground. Stop before changing clocks, pausing, loading
-// a state, closing a game or handing control back to OpenOSC.
+// Call from the foreground. Quiet on pause, stop before a clock change,
+// disabling the generator or handing control back to OpenOSC.
 bool audioStart();
 void audioStop();
+// Discard queued audio while keeping DAC bias and timer active.
+void audioQuiet();
 bool audioRunning();
 // Nonblocking. Returns the accepted prefix; excess samples are dropped.
 unsigned audioSubmit(const int16_t *samples, unsigned count);
 unsigned audioQueued();
-// Manual, bounded check of the game DAC path. Stop after the buffer drains.
+// Manual, bounded check of the game DAC path. Quiet after the buffer drains.
 bool audioStartTestTone();
 
 #ifdef RETROGO_AUDIO_TEST
