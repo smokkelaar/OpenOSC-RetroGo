@@ -198,6 +198,10 @@ void lowFrequencies(const char *pictures) {
     radio.run(1);
     CHECK(toneRatio(radio.pcm, 700) > 15);
     radio.picture(pictures, "low-frequencies", RadioMode::Tone);
+    // A step to either side leaves the station.
+    radio.step(RadioTuner::Right);
+    radio.run(1);
+    CHECK(radio.tuner.frequency() == 79000 && radio.tuner.state() == RadioTuner::State::Empty);
     // The band key keeps the station, then clamps into medium wave.
     radio.step(RadioTuner::Band);
     CHECK(radio.tuner.bandIndex() == 2 && radio.tuner.frequency() == 140000);

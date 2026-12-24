@@ -1,5 +1,7 @@
 // Runs the production radio page against a simulated scope input: the capture
-// ring, the V/div ranges and the audio sinks are replaced, nothing else.
+// ring, the V/div ranges and the audio sinks are replaced, nothing else. An
+// optional argument is a directory for rendered screens (PPM).
+#include "dcf77_encoder.hpp"
 #include "retrogo/audio_output.hpp"
 #include "retrogo/radio.hpp"
 #include "retrogo/usb_audio.hpp"
@@ -9,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <string>
 #include <vector>
 
 using namespace retrogo;
@@ -22,11 +25,42 @@ bool broken = false, usb = false;
 RadioInput::Handler handler = nullptr;
 uint64_t sample = 0, generatorSamples = 0, usbSamples = 0;
 double millivolts = 1, rest = RadioInput::RestCode;
+constexpr time_t Christmas = 1798156740; // 24 December 2026, 23:59:00 on a CET clock.
+bool dcf77 = false;
+uint64_t dcf77From = 0; // Sample number of that moment.
+
+// DCF77: the carrier drops to 15% for 0.1 or 0.2 s at the start of a second.
+double dcf77Level(uint64_t at) {
+    static uint8_t bits[60];
+    static time_t encoded = 0;
+    const uint64_t since = at - dcf77From;
+    const time_t now = Christmas + time_t(since / RadioReceiver::SampleRate);
+    if (now / 60 + 1 != encoded) { encoded = now / 60 + 1; encode(encoded * 60, false, bits); }
+    const unsigned second = unsigned(now % 60);
+    const double into = double(since % RadioReceiver::SampleRate) / RadioReceiver::SampleRate;
+    return second < 59 && into < (bits[second] ? .2 : .1) ? .15 : 1;
+}
 
 void captureBlock() {
     int8_t *out = ring + half * RadioReceiver::Block;
     const double codes = millivolts / (Ranges[range] * 0.0375); // 0.75 mV per code at 20 mV/div.
     uint32_t noise = uint32_t(sample) * 2654435761u + 1;
+    if (dcf77) {
+        static float wave[1600]; // 31 periods of 77.5 kHz.
+        if (wave[1] == 0)
+            for (unsigned i = 0; i < 1600; ++i) wave[i] = float(std::sin(6.283185307179586 * 31 * i / 1600));
+        float level = 0;
+        for (unsigned i = 0; i < RadioReceiver::Block; ++i) {
+            if (i % 256 == 0) level = float(codes * dcf77Level(sample + i));
+            noise = noise * 1664525 + 1013904223;
+            const float value = float(rest) + float(noise >> 16) / 32768 - 1 + level * wave[(sample + i) % 1600];
+            out[i] = int8_t(std::clamp(value + 128.5f, 0.f, 255.f)) - 128;
+        }
+        sample += RadioReceiver::Block;
+        half ^= 1;
+        handler(out);
+        return;
+    }
     for (unsigned i = 0; i < RadioReceiver::Block; ++i) {
         const double t = double(sample + i) / RadioReceiver::SampleRate;
         noise = noise * 1664525 + 1013904223;
@@ -58,7 +92,8 @@ unsigned usbPcmSubmit(const int16_t *, unsigned count) { usbSamples += count; re
 bool usbAudioStreaming() { return usb; }
 }
 
-int main() {
+int main(int argc, char **argv) {
+    const char *pictures = argc > 1 ? argv[1] : nullptr;
     alignas(32) static uint8_t samples[Radio::SampleMemory];
     static RadioSpectrum::Memory workspace;
     static uint16_t pixels[RG_FRAME_PIXELS];
@@ -133,5 +168,45 @@ int main() {
     run(.1, 1u << RG_HOLD_KEY);
     settings = radio.stop();
     CHECK(settings.band == 1 && settings.mode == 1 && settings.volume == 70 && settings.hz <= 160000);
+
+    // DCF77 near the noise: the seconds, then the time and date, past midnight.
+    dcf77 = true;
+    dcf77From = sample;
+    millivolts = .5;
+    settings.hz = 78000;
+    settings.band = 1;
+    CHECK(radio.start(samples, workspace, settings));
+    CHECK(!radio.timeSignal());
+    const auto wait = [&](double seconds) { run(seconds - double(sample - dcf77From) / RadioReceiver::SampleRate); };
+    const auto picture = [&](const char *name) {
+        radio.draw(canvas, "BAT 82%  3.95 V", "");
+        if (!pictures) return;
+        std::FILE *file = std::fopen((std::string(pictures) + "/" + name + ".ppm").c_str(), "wb");
+        CHECK(file);
+        std::fprintf(file, "P6 320 240 255\n");
+        for (auto p : pixels) {
+            const unsigned char rgb[] = {uint8_t((p >> 11) << 3), uint8_t((p >> 5 & 63) << 2), uint8_t((p & 31) << 3)};
+            std::fwrite(rgb, 1, 3, file);
+        }
+        std::fclose(file);
+    };
+    wait(30.5);
+    CHECK(radio.timeSignal() && radio.timeSignal()->pulses && !radio.timeSignal()->valid);
+    picture("dcf77-waiting");
+    wait(100.5);
+    CHECK(radio.timeSignal()->minute && radio.timeSignal()->second == 40 && !radio.timeSignal()->valid);
+    picture("dcf77-reading");
+    wait(182.5);
+    const auto *clock = radio.timeSignal();
+    CHECK(clock && clock->valid && clock->confirmed && clock->second == 2);
+    CHECK(clock->time.hour == 0 && clock->time.minute == 2 && clock->time.day == 25 && clock->time.month == 12);
+    CHECK(clock->time.year == 26 && clock->time.weekday == 5 && !clock->time.summer);
+    wait(230.5);
+    CHECK(clock->valid && clock->second == 50);
+    picture("dcf77-time");
+    // Scrolling away returns to the spectrum.
+    run(1, 1u << RG_LEFT_KEY);
+    CHECK(!radio.timeSignal());
+    CHECK(radio.stop().hz == 76000);
     std::puts("Radio page tests passed");
 }

@@ -268,12 +268,16 @@ $(BUILD)/tests/radio: tests/radio_test.cpp $(filter-out src/radio_input.cpp,$(wi
 	@mkdir -p $(@D)
 	$(HOST_CXX) -std=c++17 -O2 -pthread -Iinclude -I$(OPENOSC)/include $(filter %.cpp,$^) -o $@
 
-$(BUILD)/tests/radio-page: tests/radio_page_test.cpp src/radio.cpp $(filter-out src/radio_input.cpp,$(wildcard src/radio_*.cpp)) src/draw.cpp $(wildcard include/retrogo/radio*.hpp)
+$(BUILD)/tests/radio-page: tests/radio_page_test.cpp src/radio.cpp $(filter-out src/radio_input.cpp,$(wildcard src/radio_*.cpp)) src/draw.cpp $(wildcard include/retrogo/radio*.hpp) tests/dcf77_encoder.hpp
 	@mkdir -p $(@D)
 	$(HOST_CXX) -std=c++17 -O2 -Iinclude -I$(OPENOSC)/include $(filter %.cpp,$^) -o $@
 
+$(BUILD)/tests/radio-dcf77: tests/radio_dcf77_test.cpp src/radio_dcf77.cpp include/retrogo/radio_dcf77.hpp tests/dcf77_encoder.hpp
+	@mkdir -p $(@D)
+	$(HOST_CXX) -std=c++17 -O2 -Iinclude $(filter %.cpp,$^) -o $@
+
 .PHONY: audio-check
-audio-check: $(addprefix $(BUILD)/tests/,radio radio-page menu-music gb-apu generator-output usb-class usb-pcm game-volume checkpoint auto-state-timer gb-sram-clock gb-state-resume)
+audio-check: $(addprefix $(BUILD)/tests/,radio radio-page radio-dcf77 menu-music gb-apu generator-output usb-class usb-pcm game-volume checkpoint auto-state-timer gb-sram-clock gb-state-resume)
 	@set -e; for test in $^; do "$$test"; done
 
 $(BUILD)/tests/menu-music: tests/menu_music_test.cpp src/menu_music.cpp src/audio_output.cpp include/retrogo/menu_music.hpp include/retrogo/audio_output.hpp

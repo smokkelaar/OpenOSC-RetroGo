@@ -161,6 +161,14 @@ known time signal, grey ones may be interference. Use **tone** for carriers
 without speech, such as the DCF77 time signal on 77.5 kHz: you hear one short
 dip per second.
 
+On DCF77 the time, date and summer or winter time appear in place of the
+spectrum, in any sound mode. The first time takes one to two minutes of good
+reception, because the transmitter sends one bit per second. A minute with
+wrong check bits or an impossible date is ignored. The time is grey until two
+minutes in a row agree. The bars show each received bit and the line below
+names the current one. The weather bits are encrypted and are not decoded. The
+clock of the instrument is not changed.
+
 Sound follows the **Generator audio** setting and the same precautions: only
 use the AC-coupled line input of a powered speaker. The generator ground is
 shared with the scope inputs and so with the antenna. The radio is also

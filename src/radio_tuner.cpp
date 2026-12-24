@@ -27,6 +27,10 @@ void RadioTuner::scroll(int direction, unsigned steps) {
     hz_ = std::clamp(hz_, double(std::max(band().low, Lowest)), double(band().high));
 }
 
+float RadioTuner::reach(const RadioSpectrum &spectrum) const {
+    return hz_ >= RasterFrom ? 4500.f : spectrum.binHz() < 100 ? 550.f : 1000.f;
+}
+
 bool RadioTuner::poll(uint32_t pressed, uint32_t held, uint32_t now, const RadioSpectrum &spectrum) {
     if (pressed & Band) {
         band_ = (band_ + 1) % RadioBandCount;
@@ -49,7 +53,13 @@ bool RadioTuner::poll(uint32_t pressed, uint32_t held, uint32_t now, const Radio
         const int direction = right ? 1 : -1;
         if (pressed & (Left | Right)) {
             heldSince_ = repeatedAt_ = now;
-            scroll(direction, 1);
+            // Far enough not to fall back to the station that is left.
+            const double from = hz_;
+            double last;
+            do {
+                last = hz_;
+                scroll(direction, 1);
+            } while (state_ == State::Tuned && hz_ != last && std::fabs(hz_ - from) <= reach(spectrum) + 50);
             changed(now);
             return true;
         }
@@ -65,9 +75,8 @@ bool RadioTuner::poll(uint32_t pressed, uint32_t held, uint32_t now, const Radio
     const bool settled = state_ == State::Scrolling && now - movedAt_ >= SettleMs;
     const bool retry = state_ == State::Empty && now - retryAt_ >= RetryMs;
     if ((!settled && !retry) || !spectrum.ready()) return false;
-    const float width = hz_ >= RasterFrom ? 4500.f : spectrum.binHz() < 100 ? 550.f : 1000.f;
     retryAt_ = now;
-    if (const auto *signal = spectrum.nearest(float(hz_), width)) {
+    if (const auto *signal = spectrum.nearest(float(hz_), reach(spectrum))) {
         hz_ = signal->hz;
         state_ = State::Tuned;
         return true;

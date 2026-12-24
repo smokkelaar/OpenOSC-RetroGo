@@ -106,6 +106,8 @@ void RadioReceiver::tune(const Channel &channel) {
 
 void RadioReceiver::mode(RadioMode mode) { mode_ = mode; }
 
+float RadioReceiver::blockCarrier() const { return std::sqrt(meanI_ * meanI_ + meanQ_ * meanQ_); }
+
 void RadioReceiver::retuneOscillator() {
     // The band-pass restarts its oscillator every 32 samples. Continue the
     // phase here, where a small correction costs nothing.

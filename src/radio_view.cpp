@@ -61,6 +61,55 @@ void plot(Canvas &canvas, const RadioTuner &tuner, const RadioSpectrum &spectrum
         canvas.rect(x ? x - 1 : 0, PlotBottom - h - 6, 3, 4, signal.raster ? Text : Muted);
     }
 }
+
+void centre(Canvas &canvas, unsigned y, const char *text, uint16_t color, unsigned scale = 1) {
+    canvas.text((Canvas::Width - 6 * scale * std::strlen(text)) / 2, y, text, color, scale);
+}
+
+// DCF77 in plain words: the time, the date and the bits they came from.
+void timeSignal(Canvas &canvas, const Dcf77::Status &clock) {
+    constexpr const char *Days[] = {"MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"};
+    constexpr const char *Months[] = {"JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST",
+                                      "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER"};
+    char line[56];
+    canvas.rect(0, PlotTop, Canvas::Width, PlotHeight + 12, Panel);
+    const auto &time = clock.time;
+    if (clock.valid) {
+        std::snprintf(line, sizeof line, "%02u:%02u:%02u", time.hour, time.minute, clock.second);
+        centre(canvas, PlotTop + 5, line, clock.confirmed ? Text : Muted, 4);
+        std::snprintf(line, sizeof line, "%s %u %s 20%02u", Days[time.weekday - 1], time.day, Months[time.month - 1], time.year);
+        centre(canvas, PlotTop + 38, line, Text);
+        std::snprintf(line, sizeof line, "%s TIME%s%s", time.summer ? "SUMMER" : "WINTER",
+                      time.change ? " - CLOCK CHANGES THIS HOUR" : "", time.leap ? " - LEAP SECOND" : "");
+        centre(canvas, PlotTop + 49, line, time.change || time.leap ? Alert : Muted);
+    } else {
+        centre(canvas, PlotTop + 5, "--:--:--", Muted, 4);
+        const char *state = "FINDING THE SECONDS";
+        if (clock.minute) state = clock.rejected ? "BAD RECEPTION - TRYING THE NEXT MINUTE" : "READING THE TIME - READY AT SECOND 59";
+        else if (clock.pulses) state = "WAITING FOR THE MINUTE MARK";
+        centre(canvas, PlotTop + 38, state, clock.rejected ? Alert : Text);
+        centre(canvas, PlotTop + 49, "THE FIRST TIME TAKES 1 TO 2 MINUTES", Muted);
+    }
+    // One cell per second: high for a 1, low for a 0.
+    constexpr unsigned Cell = 5, Left = 12, Base = PlotTop + 78;
+    for (unsigned i = 0; i < 59; ++i) {
+        const unsigned x = Left + i * Cell;
+        const bool now = clock.minute && i == clock.second;
+        if (clock.bits[i] == Dcf77::Unknown) canvas.rect(x, Base - 2, Cell - 1, 2, now ? Cursor : Grid);
+        else canvas.rect(x, Base - (clock.bits[i] ? 14 : 5), Cell - 1, clock.bits[i] ? 14 : 5, now ? Cursor : i < 15 ? Trace : Accent);
+    }
+    constexpr struct { unsigned from, to; const char *name; } Fields[] = {
+        {1, 14, "WEATHER"}, {15, 20, "INFO"}, {21, 28, "MIN"}, {29, 35, "HOUR"}, {36, 58, "DATE"}};
+    for (const auto &field : Fields) {
+        const unsigned from = Left + field.from * Cell, width = (field.to - field.from + 1) * Cell - 1;
+        canvas.rect(from, Base + 2, width, 1, Muted);
+        canvas.text(from + (width - 6 * std::strlen(field.name)) / 2, Base + 5, field.name, Muted);
+    }
+    if (clock.minute) {
+        std::snprintf(line, sizeof line, "SECOND %u: %s", clock.second, Dcf77::meaning(clock.second));
+        centre(canvas, Base + 15, line, Text);
+    }
+}
 }
 
 void drawRadio(Canvas &canvas, const RadioTuner &tuner, const RadioSpectrum &spectrum, const RadioStatus &status) {
@@ -96,7 +145,8 @@ void drawRadio(Canvas &canvas, const RadioTuner &tuner, const RadioSpectrum &spe
         right(canvas, 312, 68, line, Muted);
     }
 
-    plot(canvas, tuner, spectrum, status.hz);
+    if (status.clock) timeSignal(canvas, *status.clock);
+    else plot(canvas, tuner, spectrum, status.hz);
 
     constexpr const char *Modes[] = {"AM", "AM NARROW", "TONE"};
     std::snprintf(line, sizeof line, "%s  %s %u%%", Modes[unsigned(status.mode)], status.sound ? "VOL" : "SOUND OFF", status.volume);

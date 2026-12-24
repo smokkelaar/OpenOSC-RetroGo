@@ -5,6 +5,7 @@
 #include "retrogo/usb_pcm.hpp"
 #include "openosc/platform/critical_section.hpp"
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 
@@ -13,6 +14,7 @@ namespace {
 constexpr unsigned HighestRange = 7;       // 2 V/div.
 constexpr uint32_t RangeSettleMs = 120, RangeDownMs = 3000;
 constexpr uint32_t RecordMs = 60, DrawMs = 80;
+constexpr double Dcf77Hz = 77500, Dcf77Reach = 100;
 }
 Radio *Radio::active_ = nullptr;
 
@@ -30,7 +32,7 @@ bool Radio::start(void *samples, RadioSpectrum::Memory &workspace, const Setting
     range_ = 0;
     settledAt_ = quietSince_ = drawnAt_ = recordAt_ = 0;
     overload_ = false;
-    sound_ = false;
+    sound_ = timeSignal_ = false;
     filled_ = 0;
     recordState_ = Record::Empty;
     tune();
@@ -69,6 +71,7 @@ void Radio::block(const int8_t *samples) {
 void Radio::capture(const int8_t *samples) {
     int16_t pcm[RadioReceiver::MaxAudio];
     const unsigned count = receiver_.process(samples, pcm);
+    if (timeSignal_) clock_.add(receiver_.blockCarrier());
     volume_.apply(pcm, count);
     if (sound_) audioSubmit(pcm, count);
     if (usbAudioStreaming()) usbPcmSubmit(pcm, count);
@@ -86,8 +89,12 @@ void Radio::capture(const int8_t *samples) {
 
 void Radio::tune() {
     RadioReceiver::prepare(tuner_.frequency(), tuner_.tracking(), channel_);
+    const bool timeSignal = tuner_.tracking() && std::fabs(tuner_.frequency() - Dcf77Hz) < Dcf77Reach;
     const openosc::CriticalSection lock;
     receiver_.tune(channel_);
+    // Retuning to the same signal must not lose the count of the seconds.
+    if (timeSignal && !timeSignal_) clock_.reset();
+    timeSignal_ = timeSignal;
 }
 
 void Radio::restartSpectrum() {
@@ -164,6 +171,7 @@ bool Radio::poll(uint32_t now) {
     if (!running_) return false;
     if (RadioInput::failed()) {
         RadioInput::stop();
+        clock_.reset(); // Time went by unseen.
         running_ = RadioInput::start(ring_, range_, block);
         settledAt_ = now + RangeSettleMs;
         restartSpectrum();
@@ -190,12 +198,14 @@ bool Radio::poll(uint32_t now) {
 
 void Radio::draw(Canvas &canvas, const char *battery, const char *notice) {
     RadioStatus status;
+    Dcf77::Status clock;
     {
         const openosc::CriticalSection lock;
         status.hz = tuner_.tracking() ? receiver_.frequency() : tuner_.frequency();
         status.correction = receiver_.correction();
         status.carrier = receiver_.carrier();
         status.locked = receiver_.locked();
+        clock = clock_.status();
     }
     status.mode = receiver_.mode();
     status.sound = sound_ || usbAudioStreaming();
@@ -206,6 +216,7 @@ void Radio::draw(Canvas &canvas, const char *battery, const char *notice) {
     status.gaps = RadioInput::gaps();
     status.battery = battery;
     status.notice = notice;
+    if (timeSignal_) status.clock = &clock;
     drawRadio(canvas, tuner_, spectrum_, status);
 }
 }

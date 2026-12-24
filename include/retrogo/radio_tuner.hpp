@@ -28,6 +28,7 @@ public:
 
 private:
     void scroll(int direction, unsigned steps);
+    float reach(const RadioSpectrum &spectrum) const; // How far a carrier may be from the cursor.
     void changed(uint32_t now) { state_ = State::Scrolling; movedAt_ = now; }
     double hz_ = 1008000;
     unsigned band_ = 3;

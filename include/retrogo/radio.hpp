@@ -1,6 +1,7 @@
 #pragma once
 #include "retrogo/controls.hpp"
 #include "retrogo/game_volume.hpp"
+#include "retrogo/radio_dcf77.hpp"
 #include "retrogo/radio_input.hpp"
 #include "retrogo/radio_spectrum.hpp"
 #include "retrogo/radio_tuner.hpp"
@@ -27,6 +28,8 @@ public:
     void draw(Canvas &canvas, const char *battery, const char *notice);
     // Whether the generator jack plays. Off before the output is stopped.
     void sound(bool enabled);
+    // The decoder, while tuned to DCF77.
+    const Dcf77::Status *timeSignal() const { return timeSignal_ ? &clock_.status() : nullptr; }
 
 private:
     static void block(const int8_t *samples);
@@ -40,13 +43,14 @@ private:
     RadioLowBand lowBand_;
     RadioSpectrum spectrum_;
     RadioTuner tuner_;
+    Dcf77 clock_;
     RadioReceiver::Channel channel_;
     GameVolume volume_;
     int8_t *ring_ = nullptr;
     void *record_ = nullptr; // Shared with the interrupt through recordState_.
     enum class Record : uint8_t { Empty, Filling, Full };
     volatile Record recordState_ = Record::Empty;
-    volatile bool fine_ = false, sound_ = false;
+    volatile bool fine_ = false, sound_ = false, timeSignal_ = false;
     unsigned filled_ = 0;
     unsigned range_ = 0;
     uint32_t settledAt_ = 0, quietSince_ = 0, drawnAt_ = 0, recordAt_ = 0;

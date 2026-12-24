@@ -41,6 +41,8 @@ public:
     float correction() const { return offset_; }
     bool locked() const { return locked_; }
     float carrier() const { return level_; }    // Carrier amplitude in ADC codes.
+    // The same for the last block alone, within about 120 Hz of the carrier.
+    float blockCarrier() const;
 
 private:
     static constexpr unsigned Decimation = 32, IfBlock = Block / Decimation;
