@@ -56,6 +56,18 @@ live game state is unchanged and that retrying the same snapshot works.
 These are software tests. Listening through an AC-coupled line input on a
 ZT703S also checks the physical generator output and speaker connection.
 
+AM radio
+--------
+Synthetic antenna signals pass through the production receiver, spectrum,
+tuner and page. Checks include frequency lock, audio signal-to-noise beside a
+strong neighbour, rejection of unmodulated interference, VLF/LF, V/div
+ranging and an exact 16384 Hz sample count. DCF77
+frames from an independent encoder are decoded with noise, a fade and past
+midnight. The capture DMA, the analog front
+end and the real antenna are not covered; these need a ZT703S.
+
+    make OPENOSC=../OpenOSC-src build/tests/radio build/tests/radio-page build/tests/radio-dcf77 && build/tests/radio && build/tests/radio-page && build/tests/radio-dcf77
+
 USB game audio
 --------------
 To check gain, mute, physical button edges and custom mappings:

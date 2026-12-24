@@ -31,6 +31,9 @@ APPLICATION_DRIVERS = openosc/src/platform/input.o openosc/src/platform/battery_
                       openosc/vendor/hal/Src/stm32h7xx_hal_adc.o openosc/vendor/hal/Src/stm32h7xx_hal_adc_ex.o
 FAT = vendor/fatfs/ff.c vendor/fatfs/ffunicode.c
 SOURCES = $(wildcard src/*.cpp)
+RADIO_DRIVERS = acquisition/adc_clock.cpp acquisition/frontend.cpp calibration/data.cpp calibration/record.cpp \
+                calibration/scope_calibration.cpp calibration/pwm_profile.cpp calibration/gain_profile.cpp \
+                calibration/interleave_profile.cpp calibration/zero_profile.cpp
 CORE_RECIPES := $(wildcard cores/*/module.mk)
 CORE_PACKAGES = $(CORE_RECIPES:cores/%/module.mk=$(BUILD)/dist/%.rgc)
 GEN = $(BUILD)/generated
@@ -69,10 +72,14 @@ $(GEN)/spi_bus.cpp: $(OPENOSC)/src/storage/spi_bus.cpp tools/runtime_clocks.py
 define Model
 $(1)_OBJECTS = $$(addprefix $(BUILD)/$(1)/,$$(SOURCES:.cpp=.o)) \
   $$(addprefix $(BUILD)/$(1)/openosc/src/,$$(patsubst %.S,%.o,$$(PLATFORM:.cpp=.o))) \
+  $$(addprefix $(BUILD)/$(1)/openosc/src/,$$(RADIO_DRIVERS:.cpp=.o)) \
   $$(addprefix $(BUILD)/$(1)/openosc/,$$(patsubst %.c,%.o,$$(HAL) $$(FAT) $$(USB)))
 
 # Enable the instrument keypad and battery drivers.
 $$(addprefix $(BUILD)/$(1)/,$$(APPLICATION_DRIVERS)): private RUNTIME += -DOPENOSC_APPLICATION
+
+# Real-time signal processing.
+$$(addprefix $(BUILD)/$(1)/src/,radio_receiver.o radio_spectrum.o): private RUNTIME += -O3
 
 $(BUILD)/$(1)/src/%.o: src/%.cpp $(GEN_HEADERS) Makefile
 	@mkdir -p $$(@D)
@@ -257,8 +264,20 @@ $(BUILD)/tests/gb-sram-clock: tests/gb_sram_clock.c $(gb_sources)
 	@mkdir -p $(@D)
 	$(HOST_CC) -std=gnu11 -O2 -fno-strict-aliasing -Iinclude -Icores/gb -Icores/gb/gnuboy $^ -lm -o $@
 
+$(BUILD)/tests/radio: tests/radio_test.cpp $(filter-out src/radio_input.cpp,$(wildcard src/radio_*.cpp)) src/draw.cpp $(wildcard include/retrogo/radio_*.hpp)
+	@mkdir -p $(@D)
+	$(HOST_CXX) -std=c++17 -O2 -pthread -Iinclude -I$(OPENOSC)/include $(filter %.cpp,$^) -o $@
+
+$(BUILD)/tests/radio-page: tests/radio_page_test.cpp src/radio.cpp $(filter-out src/radio_input.cpp,$(wildcard src/radio_*.cpp)) src/draw.cpp $(wildcard include/retrogo/radio*.hpp) tests/dcf77_encoder.hpp
+	@mkdir -p $(@D)
+	$(HOST_CXX) -std=c++17 -O2 -Iinclude -I$(OPENOSC)/include $(filter %.cpp,$^) -o $@
+
+$(BUILD)/tests/radio-dcf77: tests/radio_dcf77_test.cpp src/radio_dcf77.cpp include/retrogo/radio_dcf77.hpp tests/dcf77_encoder.hpp
+	@mkdir -p $(@D)
+	$(HOST_CXX) -std=c++17 -O2 -Iinclude $(filter %.cpp,$^) -o $@
+
 .PHONY: audio-check
-audio-check: $(addprefix $(BUILD)/tests/,menu-music gb-apu generator-output usb-class usb-pcm game-volume checkpoint auto-state-timer gb-sram-clock gb-state-resume)
+audio-check: $(addprefix $(BUILD)/tests/,radio radio-page radio-dcf77 menu-music gb-apu generator-output usb-class usb-pcm game-volume checkpoint auto-state-timer gb-sram-clock gb-state-resume)
 	@set -e; for test in $^; do "$$test"; done
 
 $(BUILD)/tests/menu-music: tests/menu_music_test.cpp src/menu_music.cpp src/audio_output.cpp include/retrogo/menu_music.hpp include/retrogo/audio_output.hpp

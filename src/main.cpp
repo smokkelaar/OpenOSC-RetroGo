@@ -7,6 +7,7 @@
 #include "retrogo/media.hpp"
 #include "retrogo/module.hpp"
 #include "retrogo/profile.hpp"
+#include "retrogo/radio.hpp"
 #include "retrogo/saves.hpp"
 #include "retrogo/usb_audio.hpp"
 #include "retrogo/usb_pcm.hpp"
@@ -125,7 +126,7 @@ class App {
 public:
     [[noreturn]] void run();
 private:
-    enum class Page { Library, Cores, Playing, Pause, States, StateDelete, AutoInterval, Controls, Capture, Confirm, Settings, Brightness, CpuClock };
+    enum class Page { Library, Cores, Playing, Pause, States, StateDelete, AutoInterval, Controls, Capture, Confirm, Settings, Brightness, CpuClock, Radio };
     enum class Exit { None, Close, Restart, PowerOff };
     enum PauseAction { Resume, Mapping, Settings, SaveCart, SaveState, LoadState, Close, Restart, PauseCount };
     enum Setting { Brightness, CpuClock, GeneratorAudio, MenuLevel, SettingCount };
@@ -146,6 +147,12 @@ private:
     void cores(uint32_t keys);
     void pause(uint32_t keys);
     void controls(uint32_t keys);
+#if OPENOSC_BOARD == 703
+    void openRadio();
+    void closeRadio();
+    void radioKeys(uint32_t now);
+    Radio radio_;
+#endif
     void openSettings(Page parent);
     void settingsKeys(uint32_t keys);
     void brightnessKeys(uint32_t keys);
@@ -280,7 +287,11 @@ void App::libraryView(View &view) {
             view.row(i - firstVisible_, list.name(), "", i == choice_);
         }
     }
+#if OPENOSC_BOARD == 703
+    view.footer("MENU Play F2 Setup F3 Keys F4 OpenOSC MODE Radio", notice_);
+#else
     view.footer("MENU Play  F2 Settings  F3 Controls  F4 OpenOSC", notice_);
+#endif
 }
 
 void App::settingsView(View &view) {
@@ -421,6 +432,15 @@ void App::render() {
         view.footer("MENU Confirm    F2 Cancel");
         break;
     }
+#if OPENOSC_BOARD == 703
+    case Page::Radio: {
+        Canvas canvas(video_.back());
+        radio_.draw(canvas, charge, notice_);
+        break;
+    }
+#else
+    case Page::Radio: return;
+#endif
     case Page::Playing: return;
     }
     video_.present();
@@ -728,6 +748,12 @@ void App::leave(Exit exit) {
 }
 
 void App::library(uint32_t keys) {
+#if OPENOSC_BOARD == 703
+    if (keys & Keypad::Mode) {
+        openRadio();
+        return;
+    }
+#endif
     if (keys & Keypad::F4) {
         finish(Exit::Restart);
         return;
@@ -936,6 +962,64 @@ void App::changeMusic(int direction, bool store) {
     } else {
         std::snprintf(musicNotice_, sizeof musicNotice_, "Menu music %u%%", unsigned(menuLevel_));
         notice_ = musicNotice_;
+    }
+}
+#endif
+
+#if OPENOSC_BOARD == 703
+namespace {
+SavePair radioPreference() { return SavePair(ControlsPath, "radio", 0, "cfg"); }
+static_assert(sizeof(cartridgeWorkspace) >= Radio::SampleMemory);
+static_assert(sizeof(snapshot) >= sizeof(RadioSpectrum::Memory));
+}
+
+// Only from the library: no game or save is using the workspaces then.
+void App::openRadio() {
+    if (checkpoint_.active()) return;
+    Radio::Settings settings;
+    uint32_t bytes = 0;
+    if (ready_ && (radioPreference().load(&settings, sizeof settings, bytes) != SaveStatus::Ok ||
+                   bytes != sizeof settings)) settings = {};
+    if (generatorEnabled_ && !audioRunning() && !audioStart()) generatorEnabled_ = false;
+    if (!radio_.start(cartridgeWorkspace, *reinterpret_cast<RadioSpectrum::Memory *>(snapshot), settings)) {
+        notice_ = "Scope input could not start.";
+        return;
+    }
+    radio_.sound(generatorEnabled_);
+    page_ = Page::Radio;
+}
+
+void App::closeRadio() {
+    const auto settings = radio_.stop();
+    if (ready_) radioPreference().write(&settings, sizeof settings);
+    page_ = Page::Library;
+    redraw_ = true;
+}
+
+void App::radioKeys(uint32_t now) {
+    const auto keys = input_.pressed();
+    if (keys) notice_ = "";
+    if (keys & Keypad::F2) {
+        closeRadio();
+        return;
+    }
+    if (keys & Keypad::F3) {
+        // The same explicit switch as in Settings, for this session only.
+        generatorEnabled_ = !generatorEnabled_;
+        if (generatorEnabled_) {
+            generatorEnabled_ = audioStart();
+            notice_ = generatorEnabled_ ? "Powered AUX input only. Generator jack is live." : "Generator unavailable.";
+            radio_.sound(generatorEnabled_);
+        } else {
+            radio_.sound(false);
+            audioStop();
+        }
+    }
+    radio_.keys(keys, input_.held(), now);
+    if (radio_.poll(now)) redraw_ = true;
+    if (!radio_.running()) {
+        closeRadio();
+        notice_ = "Scope input stopped.";
     }
 }
 #endif
@@ -1255,6 +1339,9 @@ void App::poll(uint32_t now) {
     }
     input_.poll(Keypad::read(), now);
     if (input_.powerOffRequested(now)) {
+#if OPENOSC_BOARD == 703
+        if (page_ == Page::Radio) closeRadio();
+#endif
         finish(Exit::PowerOff);
         return;
     }
@@ -1263,6 +1350,12 @@ void App::poll(uint32_t now) {
         gameFrame(now);
         return;
     }
+#if OPENOSC_BOARD == 703
+    if (page_ == Page::Radio) {
+        radioKeys(now);
+        return;
+    }
+#endif
     if (checkpoint_.active()) {
         if (const char *error = stepCheckpoint()) {
             notice_ = error;
@@ -1293,7 +1386,7 @@ void App::poll(uint32_t now) {
     case Page::Settings: settingsKeys(keys); break;
     case Page::Brightness: brightnessKeys(keys); break;
     case Page::CpuClock: clockKeys(keys); break;
-    case Page::Playing: break;
+    case Page::Playing: case Page::Radio: break;
     }
 }
 
@@ -1349,7 +1442,7 @@ void App::run() {
             redraw_ = true;
         poll(now);
 #if OPENOSC_BOARD == 703
-        if (page_ != Page::Playing) serviceMenuAudio();
+        if (page_ != Page::Playing && page_ != Page::Radio) serviceMenuAudio();
 #endif
         if (redraw_ && page_ != Page::Playing) render();
         Board::delay(1);

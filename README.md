@@ -131,6 +131,53 @@ insert a DC-blocking capacitor in the signal lead. Begin with the speaker
 volume low. Disconnect measuring leads while using the audio cable, as the
 generator ground is shared with the scope inputs.
 
+## AM radio (ZT703S, experimental)
+
+Press **MODE** in the game library to use the scope input as a radio receiver.
+The instrument samples CH1 without gaps at 4 MS/s, demodulates on its own
+processor and plays through the signal generator output. No phone or computer
+is needed. **This feature has been tested in simulation, not yet on hardware.**
+
+The scope input is far less sensitive than a radio. Connect a tuned loop or
+ferrite antenna to CH1. A long wire alone also lets strong stations above
+2 MHz fold into the picture. As a rough guide from simulation, a 1 mV carrier
+gives usable speech and 0.3 mV is very noisy. Never connect the antenna to
+mains wiring.
+
+| Key | Action |
+| --- | --- |
+| **Left/Right** | Scroll, faster while held. 9 kHz steps, or 1 kHz below 150 kHz |
+| **Up/Down** | Next or previous station found, or known time or data signal |
+| **F1** | Band: all (0 to 1800 kHz), VLF/LF (0 to 160 kHz), long wave, medium wave |
+| **F2** | Back to the library. The frequency is remembered |
+| **F3** | Sound through the generator output on or off |
+| **F4** | AM, AM narrow, or tone |
+| **AUTO RANGE/HOLD SAVE** | Volume down/up |
+
+After you stop scrolling, the radio takes the strongest carrier near the
+cursor and tunes to it precisely. The display then shows **LOCKED** and the
+measured frequency. White markers are on the broadcast raster or belong to a
+known time signal, grey ones may be interference. Use **tone** for carriers
+without speech, such as the DCF77 time signal on 77.5 kHz: you hear one short
+dip per second.
+
+Known time and data signals, such as 77.5 kHz, are fixed stops while scrolling,
+even when no carrier is visible there.
+
+On DCF77 the time, date and summer or winter time appear in place of the
+spectrum, in any sound mode. The first time takes one to two minutes of good
+reception, because the transmitter sends one bit per second. A minute with
+wrong check bits or an impossible date is ignored. The time is grey until two
+minutes in a row agree. The bars show each received bit and the line below
+names the current one. The weather bits are encrypted and are not decoded. The
+clock of the instrument is not changed.
+
+Sound follows the **Generator audio** setting and the same precautions: only
+use the AC-coupled line input of a powered speaker. The generator ground is
+shared with the scope inputs and so with the antenna. The radio is also
+audible over the USB audio device. The lower right line shows the V/div range,
+the processor load and the number of lost capture blocks, which should stay 0.
+
 ## Build locally
 
 This build reserves more application flash for the custom OpenOSC 0.23.4
