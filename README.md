@@ -133,13 +133,17 @@ generator ground is shared with the scope inputs.
 
 ## Build locally
 
-This `codex/net1-games` branch reserves more application flash for the custom
-OpenOSC 0.23.4 NET1 firmware, including its CP and PLC features. Build against
-the exact committed base to preserve those changes:
+This build reserves more application flash for the custom OpenOSC 0.23.4
+NET1 firmware, including its CP and PLC features. It matches the
+`zt703s-cp7menu1` release. Build against the exact OpenOSC base of that
+release to preserve those changes:
 
 ```sh
-make OPENOSC=../OpenOSC-src OPENOSC_REF=f685df3d29f941614664f24505c69be5fbc9cf62
+make OPENOSC=../OpenOSC OPENOSC_REF=a402b6937858f71309e6508fe3b735c4d17d05f0
 ```
+
+That commit is the `zt703s-cp7menu1` tag in
+[smokkelaar/OpenOSC](https://github.com/smokkelaar/OpenOSC/tree/zt703s-cp7menu1).
 
 The OpenOSC application vectors remain at `0x08040400`, with 1,571,840 bytes
 available before the Retro-Go image header at `0x081C0000`. Retro-Go vectors
@@ -155,14 +159,13 @@ reinstalled through Recovery. Keep a copy of the NET1 package and back up the
 instrument's `/openosc` directory before changing firmware.
 
 For host validation of the relocated slot and the real boot selector, run
-`python -m unittest discover -s tests -v`. See [test coverage and limits](tests/README.txt).
+`OPENOSC_ROOT=../OpenOSC python -m unittest discover -s tests -v` with the
+OpenOSC checkout at that commit. See [test coverage and limits](tests/README.txt).
 On Linux, `RETROGO_SANITIZE=1` enables ASAN and UBSAN for these checks.
 These tests do not require a connected instrument. The upstream `make check`
 target references additional runtime/installer test files absent from this
 source release; it is not the test command for this branch.
 
-The NET1 base is available in
-[smokkelaar/OpenOSC](https://github.com/smokkelaar/OpenOSC/tree/f685df3d29f941614664f24505c69be5fbc9cf62).
 ROMs, cartridge saves, calibration records and instrument backups are private
 user data and are not included in this repository.
 
