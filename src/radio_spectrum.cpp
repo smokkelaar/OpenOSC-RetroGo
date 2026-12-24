@@ -12,10 +12,19 @@ constexpr RadioService Services[] = {
 float decibels(float power) { return 10 * std::log10(power + 1e-12f); }
 }
 
-const RadioService *radioService(float hz) {
+const RadioService *radioService(float hz, float within) {
     for (const auto &service : Services)
-        if (std::fabs(service.hz - hz) < 150) return &service;
+        if (std::fabs(service.hz - hz) < within) return &service;
     return nullptr;
+}
+
+const RadioService *nextRadioService(float hz, bool up, float margin) {
+    const RadioService *best = nullptr;
+    for (const auto &service : Services) {
+        const float distance = up ? service.hz - hz : hz - service.hz;
+        if (distance > margin && (!best || distance < std::fabs(best->hz - hz))) best = &service;
+    }
+    return best;
 }
 
 void RadioSpectrum::initialize(Memory &memory) {

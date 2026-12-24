@@ -1,5 +1,6 @@
 #include "retrogo/radio_dcf77.hpp"
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 
@@ -76,15 +77,22 @@ void Dcf77::reset() {
     std::memset(status_.bits, Unknown, sizeof status_.bits);
 }
 
-void Dcf77::add(float amplitude) {
+float Dcf77::Sum::level() const { return count ? std::sqrt(i * i + q * q) / float(count) : 0; }
+
+void Dcf77::add(float i, float q) {
+    recentI_[recent_] = i;
+    recentQ_[recent_] = q;
+    recent_ = (recent_ + 1) % Smooth;
+    float sumI = 0, sumQ = 0;
+    for (unsigned n = 0; n < Smooth; ++n) { sumI += recentI_[n]; sumQ += recentQ_[n]; }
     float &bin = fold_[clock_ / BinUs];
-    bin += (amplitude - bin) * (seconds_ < 6 ? 0.3f : 0.1f);
+    bin += (std::sqrt(sumI * sumI + sumQ * sumQ) / Smooth - bin) * std::max(1.f / float(seconds_ + 1), 0.06f);
     const uint32_t previous = position_;
     clock_ += StepUs;
     if (clock_ >= Second) {
         clock_ -= Second;
         if (seconds_ < 1000) ++seconds_;
-        if (seconds_ >= 4 && !status_.pulses) findPhase();
+        if (seconds_ >= 8 && !status_.pulses) findPhase();
     }
     position_ = (clock_ + Second - phase_) % Second;
     if (!status_.pulses) return;
@@ -98,11 +106,17 @@ void Dcf77::add(float amplitude) {
         }
         marker_ = false;
     }
-    // Integrate each half of the longest pulse. Leave out the edges.
-    if (position_ > 12000 && position_ < 92000) { first_ += amplitude; ++firstCount_; }
-    else if (position_ > 112000 && position_ < 192000) { second_ += amplitude; ++secondCount_; }
-    else if (position_ > 240000 && position_ < 900000) { rest_ += amplitude; ++restCount_; }
-    else if (position_ >= 900000 && !evaluated_) {
+    // Leave out the edges of the pulses.
+    constexpr uint32_t Length = 80000, RestFrom = 240000;
+    unsigned part = Parts;
+    if (position_ > 12000 && position_ < 12000 + Length) part = 0;
+    else if (position_ > 112000 && position_ < 112000 + Length) part = 1;
+    else if (position_ >= RestFrom && position_ < RestFrom + Rest * Length) part = 2 + (position_ - RestFrom) / Length;
+    if (part < Parts) {
+        parts_[part].i += i;
+        parts_[part].q += q;
+        ++parts_[part].count;
+    } else if (position_ >= 900000 && !evaluated_) {
         evaluated_ = true;
         endSecond();
         findPhase(); // Follows the clock difference, far from any pulse.
@@ -121,30 +135,32 @@ void Dcf77::findPhase() {
         if (drop > best) { best = drop; at = p; }
     }
     const float mean = total / Bins;
-    const bool found = best / Width > 0.35f * mean && mean > 0;
+    const bool found = best / Width > (status_.pulses ? 0.2f : 0.3f) * mean && mean > 0;
     if (!found) {
         if (status_.pulses) reset();
         return;
     }
+    // The moving average is late by half its length.
+    const uint32_t start = (at * BinUs + Second - (Smooth - 1) * StepUs / 2) % Second;
     if (!status_.pulses) {
-        phase_ = at * BinUs;
+        phase_ = start;
         status_.pulses = true;
         evaluated_ = true; // Skip the rest of this second.
-        first_ = second_ = rest_ = 0;
-        firstCount_ = secondCount_ = restCount_ = 0;
+        std::fill(parts_, parts_ + Parts, Sum());
         return;
     }
-    const int32_t apart = int32_t((at * BinUs + Second + Second / 2 - phase_) % Second) - int32_t(Second / 2);
+    const int32_t apart = int32_t((start + Second + Second / 2 - phase_) % Second) - int32_t(Second / 2);
     if (std::abs(apart) > 60000) reset();
     else phase_ = uint32_t(int32_t(phase_ + Second) + apart / 4) % Second;
 }
 
 void Dcf77::endSecond() {
-    if (!firstCount_ || !secondCount_ || !restCount_) return;
-    const float high = rest_ / float(restCount_);
-    const bool low1 = first_ / float(firstCount_) < 0.6f * high, low2 = second_ / float(secondCount_) < 0.6f * high;
-    first_ = second_ = rest_ = 0;
-    firstCount_ = secondCount_ = restCount_ = 0;
+    float high = 0;
+    for (unsigned n = 2; n < Parts; ++n) high += parts_[n].level() / Rest;
+    const bool complete = parts_[0].count && parts_[1].count;
+    const bool low1 = parts_[0].level() < 0.6f * high, low2 = parts_[1].level() < 0.6f * high;
+    std::fill(parts_, parts_ + Parts, Sum());
+    if (!complete) return;
     if (!low1 && !low2) {
         // Noise can hide one pulse. Trust a mark in mid-minute only if the
         // count was not confirmed by a decoded minute.

@@ -10,6 +10,8 @@ inline constexpr unsigned RadioBandCount = sizeof(RadioBands) / sizeof(RadioBand
 // Turns keys into a frequency. Scrolling moves over the 9 kHz raster (1 kHz
 // below 150 kHz); shortly after the last key the strongest carrier near the
 // cursor is taken over to a few hertz and the receiver's AFC does the rest.
+// The known time and data signals are fixed stops, also when the spectrum
+// does not show them: their frequency is exact, so listening there is enough.
 class RadioTuner {
 public:
     enum Key : uint32_t { Left = 1, Right = 2, Up = 4, Down = 8, Band = 16 };
@@ -22,12 +24,15 @@ public:
     double frequency() const { return hz_; }
     bool tracking() const { return state_ == State::Tuned; }
     State state() const { return state_; }
+    float correctionLimit() const;
     unsigned bandIndex() const { return band_; }
     const RadioBand &band() const { return RadioBands[band_]; }
     bool fine() const { return RadioBands[band_].high <= 160000; }
 
 private:
     void scroll(int direction, unsigned steps);
+    bool atService() const;
+    void take(float hz, const RadioSpectrum &spectrum);
     float reach(const RadioSpectrum &spectrum) const; // How far a carrier may be from the cursor.
     void changed(uint32_t now) { state_ = State::Scrolling; movedAt_ = now; }
     double hz_ = 1008000;

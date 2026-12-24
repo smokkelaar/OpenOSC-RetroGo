@@ -72,7 +72,7 @@ struct Radio {
     Radio() { receiver.reset(); low.initialize(); spectrum.initialize(*memory); }
     void tune() {
         RadioReceiver::Channel channel;
-        RadioReceiver::prepare(tuner.frequency(), tuner.tracking(), channel);
+        RadioReceiver::prepare(tuner.frequency(), tuner.tracking(), channel, tuner.correctionLimit());
         receiver.tune(channel);
     }
     uint32_t now() const { return uint32_t(blocks * 4.096); }
@@ -207,6 +207,39 @@ void lowFrequencies(const char *pictures) {
     CHECK(radio.tuner.bandIndex() == 2 && radio.tuner.frequency() == 140000);
 }
 
+void fixedStops() {
+    // Nothing is received: the known signals can still be tuned to.
+    Radio radio;
+    radio.begin(76000, 1);
+    radio.run(1);
+    CHECK(radio.tuner.state() == RadioTuner::State::Empty);
+    for (double expected : {77000., 77500., 78000.}) {
+        radio.step(RadioTuner::Right);
+        CHECK(radio.tuner.frequency() == expected);
+    }
+    radio.step(RadioTuner::Left);
+    CHECK(radio.tuner.frequency() == 77500);
+    radio.run(6);
+    CHECK(radio.tuner.frequency() == 77500 && radio.tuner.tracking() && !radio.receiver.locked());
+    CHECK(std::fabs(radio.receiver.correction()) <= 4);
+    radio.step(RadioTuner::Up);
+    CHECK(std::fabs(radio.tuner.frequency() - 129100) < 1);
+    radio.step(RadioTuner::Down);
+    CHECK(radio.tuner.frequency() == 77500);
+    // Interference beside DCF77 does not pull the receiver away.
+    radio.antenna.stations = {{77750, 1, 0, 0}};
+    radio.run(6);
+    CHECK(radio.tuner.frequency() == 77500 && std::fabs(radio.receiver.correction()) <= 4);
+    // The same stops in the view of all bands.
+    Radio wide;
+    wide.begin(77000, 0);
+    wide.run(.5);
+    wide.step(RadioTuner::Right);
+    CHECK(wide.tuner.frequency() == 77500);
+    wide.run(1);
+    CHECK(wide.tuner.tracking());
+}
+
 void noiseOnly() {
     Radio radio;
     radio.begin(1008000, 3);
@@ -262,6 +295,7 @@ int main(int argc, char **argv) {
     std::vector<std::future<void>> scenarios; // Each has its own radio.
     scenarios.push_back(std::async(std::launch::async, sampleCount));
     scenarios.push_back(std::async(std::launch::async, noiseOnly));
+    scenarios.push_back(std::async(std::launch::async, fixedStops));
     scenarios.push_back(std::async(std::launch::async, crowdedBand));
     scenarios.push_back(std::async(std::launch::async, sensitivity));
     scenarios.push_back(std::async(std::launch::async, mediumWave, pictures));

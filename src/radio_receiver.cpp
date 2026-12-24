@@ -72,9 +72,10 @@ inline void correlate(const int8_t *samples, const int16_t *taps, int32_t (&out)
 }
 }
 
-void RadioReceiver::prepare(double hz, bool track, Channel &out) {
+void RadioReceiver::prepare(double hz, bool track, Channel &out, float limit) {
     out.hz = hz = std::clamp(hz, double(MinimumHz), double(MaximumHz));
     out.track = track;
+    out.limit = limit;
     float shape[Channel::Taps];
     cascade(shape);
     for (unsigned n = 0; n < Channel::Taps; ++n) {
@@ -105,8 +106,6 @@ void RadioReceiver::tune(const Channel &channel) {
 }
 
 void RadioReceiver::mode(RadioMode mode) { mode_ = mode; }
-
-float RadioReceiver::blockCarrier() const { return std::sqrt(meanI_ * meanI_ + meanQ_ * meanQ_); }
 
 void RadioReceiver::retuneOscillator() {
     // The band-pass restarts its oscillator every 32 samples. Continue the
@@ -224,7 +223,7 @@ void RadioReceiver::track(float i, float q, float power) {
     }
     const float error = std::atan2(imaginary, real) / (2 * Pi * BlockSeconds);
     error_ += (error - error_) * 0.1f;
-    offset_ = std::clamp(offset_ + error * 0.05f, -400.f, 400.f);
+    offset_ = std::clamp(offset_ + error * 0.05f, -channel_.limit, channel_.limit);
     retuneOscillator();
     if (settled_ > 40) locked_ = std::fabs(error_) < (locked_ ? 12.f : 5.f);
 }

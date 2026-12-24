@@ -21,8 +21,8 @@ bool matches(const Dcf77Time &time, time_t when) {
 
 struct Result { double firstValid = -1; unsigned wrong = 0, valid = 0, total = 0; bool confirmed = false; };
 
-// `noise` is the standard deviation of one 4 ms amplitude, carrier = 1.
-Result receive(time_t start, double seconds, double noise, double clockError = 0, double fadeAt = -1) {
+// `noise` is the standard deviation of I and of Q in one 4 ms step, carrier = 1.
+Result receive(time_t start, double seconds, double noise, double clockError = 0, double fadeAt = -1, double offset = 2) {
     static Dcf77 decoder;
     decoder.reset();
     std::mt19937 random(7);
@@ -37,7 +37,9 @@ Result receive(time_t start, double seconds, double noise, double clockError = 0
         const double into = t - std::floor(t);
         double level = second < 59 && into < (bits[second] ? .2 : .1) ? .15 : 1;
         if (fadeAt >= 0 && t > fadeAt && t < fadeAt + 20) level = 0;
-        decoder.add(float(0.01 * std::hypot(level + noise * normal(random), noise * normal(random))));
+        const double angle = 6.283185307179586 * offset * t; // What the tuning leaves over.
+        decoder.add(float(0.01 * (level * std::cos(angle) + noise * normal(random))),
+                    float(0.01 * (level * std::sin(angle) + noise * normal(random))));
         const auto &status = decoder.status();
         if (into < .05 || into > .95) continue; // Up to a few steps of detection delay.
         ++result.total;
@@ -68,7 +70,7 @@ int main() {
         CHECK(!Dcf77::decode(bits, time));
         bits[i] ^= 1;
     }
-    for (double noise : {0., .1, .2, .3}) {
+    for (double noise : {0., .2, .4, .6}) {
         // Start in the middle of a minute; run past midnight with a 50 ppm error.
         const auto r = receive(Christmas + 17, 2400, noise, 50e-6);
         std::printf("noise %.1f: time after %.0f s, known %.1f%%, wrong %u\n", noise, r.firstValid, 100. * r.valid / r.total, r.wrong);
@@ -83,7 +85,7 @@ int main() {
     std::mt19937 random(3);
     std::normal_distribution<double> normal;
     for (unsigned n = 0; n < 500000; ++n) {
-        idle.add(float(std::hypot(normal(random), normal(random))));
+        idle.add(float(normal(random)), float(normal(random)));
         CHECK(!idle.status().valid);
     }
     std::puts("DCF77 tests passed");

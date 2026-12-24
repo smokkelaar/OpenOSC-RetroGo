@@ -71,7 +71,7 @@ void Radio::block(const int8_t *samples) {
 void Radio::capture(const int8_t *samples) {
     int16_t pcm[RadioReceiver::MaxAudio];
     const unsigned count = receiver_.process(samples, pcm);
-    if (timeSignal_) clock_.add(receiver_.blockCarrier());
+    if (timeSignal_) clock_.add(receiver_.blockI(), receiver_.blockQ());
     volume_.apply(pcm, count);
     if (sound_) audioSubmit(pcm, count);
     if (usbAudioStreaming()) usbPcmSubmit(pcm, count);
@@ -88,7 +88,7 @@ void Radio::capture(const int8_t *samples) {
 }
 
 void Radio::tune() {
-    RadioReceiver::prepare(tuner_.frequency(), tuner_.tracking(), channel_);
+    RadioReceiver::prepare(tuner_.frequency(), tuner_.tracking(), channel_, tuner_.correctionLimit());
     const bool timeSignal = tuner_.tracking() && std::fabs(tuner_.frequency() - Dcf77Hz) < Dcf77Reach;
     const openosc::CriticalSection lock;
     receiver_.tune(channel_);

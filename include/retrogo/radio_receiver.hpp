@@ -24,9 +24,10 @@ public:
         static constexpr unsigned Taps = 96;    // Three cascaded 32-sample averages, shifted to the carrier.
         alignas(4) int16_t taps[Taps * 2]{};    // Per four samples: I(0,2) Q(0,2) I(1,3) Q(1,3).
         double hz = 0;
-        bool track = false;                     // Follow the carrier (AFC).
+        bool track = false;                     // Follow the carrier (AFC),
+        float limit = 400;                      // at most this many hertz away.
     };
-    static void prepare(double hz, bool track, Channel &out);
+    static void prepare(double hz, bool track, Channel &out, float limit = 400);
 
     void reset();
     // The caller excludes process() during these two calls.
@@ -41,8 +42,9 @@ public:
     float correction() const { return offset_; }
     bool locked() const { return locked_; }
     float carrier() const { return level_; }    // Carrier amplitude in ADC codes.
-    // The same for the last block alone, within about 120 Hz of the carrier.
-    float blockCarrier() const;
+    // Complex average of the last block: the carrier within about 120 Hz.
+    float blockI() const { return meanI_; }
+    float blockQ() const { return meanQ_; }
 
 private:
     static constexpr unsigned Decimation = 32, IfBlock = Block / Decimation;

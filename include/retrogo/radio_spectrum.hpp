@@ -9,7 +9,9 @@ struct RadioSignal {
 };
 struct RadioService { float hz; const char *name; };
 // Continuous carriers in the low frequencies that have no programme audio.
-const RadioService *radioService(float hz);
+const RadioService *radioService(float hz, float within = 150);
+// The first one more than `margin` above or below hz.
+const RadioService *nextRadioService(float hz, bool up, float margin);
 
 // Averaged power spectrum of one 16384-sample record, with carrier detection.
 class RadioSpectrum {

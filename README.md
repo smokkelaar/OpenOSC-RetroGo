@@ -147,7 +147,7 @@ mains wiring.
 | Key | Action |
 | --- | --- |
 | **Left/Right** | Scroll, faster while held. 9 kHz steps, or 1 kHz below 150 kHz |
-| **Up/Down** | Next or previous station found |
+| **Up/Down** | Next or previous station found, or known time or data signal |
 | **F1** | Band: all (0 to 1800 kHz), VLF/LF (0 to 160 kHz), long wave, medium wave |
 | **F2** | Back to the library. The frequency is remembered |
 | **F3** | Sound through the generator output on or off |
@@ -160,6 +160,9 @@ measured frequency. White markers are on the broadcast raster or belong to a
 known time signal, grey ones may be interference. Use **tone** for carriers
 without speech, such as the DCF77 time signal on 77.5 kHz: you hear one short
 dip per second.
+
+Known time and data signals, such as 77.5 kHz, are fixed stops while scrolling,
+even when no carrier is visible there.
 
 On DCF77 the time, date and summer or winter time appear in place of the
 spectrum, in any sound mode. The first time takes one to two minutes of good

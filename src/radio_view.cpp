@@ -67,7 +67,7 @@ void centre(Canvas &canvas, unsigned y, const char *text, uint16_t color, unsign
 }
 
 // DCF77 in plain words: the time, the date and the bits they came from.
-void timeSignal(Canvas &canvas, const Dcf77::Status &clock) {
+void timeSignal(Canvas &canvas, const Dcf77::Status &clock, bool audible) {
     constexpr const char *Days[] = {"MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"};
     constexpr const char *Months[] = {"JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST",
                                       "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER"};
@@ -88,7 +88,8 @@ void timeSignal(Canvas &canvas, const Dcf77::Status &clock) {
         if (clock.minute) state = clock.rejected ? "BAD RECEPTION - TRYING THE NEXT MINUTE" : "READING THE TIME - READY AT SECOND 59";
         else if (clock.pulses) state = "WAITING FOR THE MINUTE MARK";
         centre(canvas, PlotTop + 38, state, clock.rejected ? Alert : Text);
-        centre(canvas, PlotTop + 49, "THE FIRST TIME TAKES 1 TO 2 MINUTES", Muted);
+        if (audible || clock.pulses) centre(canvas, PlotTop + 49, "THE FIRST TIME TAKES 1 TO 2 MINUTES", Muted);
+        else centre(canvas, PlotTop + 49, "NO CARRIER YET - TURN OR MOVE THE ANTENNA", Alert);
     }
     // One cell per second: high for a 1, low for a 0.
     constexpr unsigned Cell = 5, Left = 12, Base = PlotTop + 78;
@@ -128,24 +129,26 @@ void drawRadio(Canvas &canvas, const RadioTuner &tuner, const RadioSpectrum &spe
     canvas.text(8, 32, line, tuned && status.locked ? Text : Muted, 4);
     canvas.text(14 + 24 * std::strlen(line), 46, "KHZ", Muted, 2);
 
+    const auto *service = radioService(float(status.hz));
+    // Beside a known signal another carrier does not count.
+    const float beside = !service ? 1000 : spectrum.binHz() < 100 ? 60 : 250;
+    const auto *signal = spectrum.ready() ? spectrum.nearest(float(status.hz), beside) : nullptr;
     const char *state = "SCROLLING";
     uint16_t color = Muted;
     if (tuned) {
-        state = status.locked ? "LOCKED" : "FINE TUNING";
+        state = status.locked ? "LOCKED" : service && !signal ? "LISTENING" : "FINE TUNING";
         color = status.locked ? Accent : Alert;
     } else if (tuner.state() == RadioTuner::State::Empty) {
         state = "NO SIGNAL HERE";
     }
     canvas.text(8, 68, state, color);
-    const auto *service = radioService(float(status.hz));
     if (tuned && service) canvas.text(100, 68, service->name, Text);
-    const auto *signal = spectrum.ready() ? spectrum.nearest(float(status.hz), 1000) : nullptr;
     if (signal) {
         std::snprintf(line, sizeof line, "%d DB OVER NOISE", int(signal->strength));
         right(canvas, 312, 68, line, Muted);
     }
 
-    if (status.clock) timeSignal(canvas, *status.clock);
+    if (status.clock) timeSignal(canvas, *status.clock, signal);
     else plot(canvas, tuner, spectrum, status.hz);
 
     constexpr const char *Modes[] = {"AM", "AM NARROW", "TONE"};

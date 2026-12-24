@@ -22,9 +22,24 @@ void RadioTuner::scroll(int direction, unsigned steps) {
         const double position = hz_ / step;
         const double at = std::round(position);
         const double base = std::fabs(position - at) * step < 200 ? at : direction > 0 ? std::floor(position) : std::ceil(position);
-        hz_ = (base + direction) * step;
+        const auto *service = nextRadioService(float(hz_), direction > 0, 50);
+        const double next = (base + direction) * step;
+        const bool between = service && (direction > 0 ? service->hz < next - 200 : service->hz > next + 200);
+        hz_ = between ? double(service->hz) : next;
     }
     hz_ = std::clamp(hz_, double(std::max(band().low, Lowest)), double(band().high));
+}
+
+bool RadioTuner::atService() const { return radioService(float(hz_), 1); }
+
+// A stable instrument clock is within 50 ppm. Do not let interference or
+// noise pull the receiver further away from a known frequency.
+float RadioTuner::correctionLimit() const { return atService() ? std::max(4.f, float(hz_) * 50e-6f) : 400.f; }
+
+void RadioTuner::take(float hz, const RadioSpectrum &spectrum) {
+    const auto *service = radioService(hz, spectrum.binHz() < 100 ? 40.f : 150.f);
+    hz_ = service ? service->hz : hz;
+    state_ = State::Tuned;
 }
 
 float RadioTuner::reach(const RadioSpectrum &spectrum) const {
@@ -42,10 +57,13 @@ bool RadioTuner::poll(uint32_t pressed, uint32_t held, uint32_t now, const Radio
         return true;
     }
     if (pressed & (Up | Down)) {
-        const auto *signal = spectrum.next(float(hz_), pressed & Up, std::max(band().low, Lowest), band().high);
-        if (!signal) return false;
-        hz_ = signal->hz;
-        state_ = State::Tuned;
+        const bool up = pressed & Up;
+        const auto *signal = spectrum.next(float(hz_), up, std::max(band().low, Lowest), band().high);
+        const auto *service = nextRadioService(float(hz_), up, 200);
+        if (service && (service->hz < band().low || service->hz > band().high)) service = nullptr;
+        if (!signal && !service) return false;
+        if (!signal || (service && std::fabs(service->hz - hz_) < std::fabs(signal->hz - hz_))) take(service->hz, spectrum);
+        else take(signal->hz, spectrum);
         return true;
     }
     const bool left = held & Left, right = held & Right;
@@ -55,11 +73,15 @@ bool RadioTuner::poll(uint32_t pressed, uint32_t held, uint32_t now, const Radio
             heldSince_ = repeatedAt_ = now;
             // Far enough not to fall back to the station that is left.
             const double from = hz_;
+            const auto fallsBack = [&] {
+                const auto *signal = spectrum.nearest(float(hz_), reach(spectrum) + 50);
+                return signal && std::fabs(signal->hz - from) < 150;
+            };
             double last;
             do {
                 last = hz_;
                 scroll(direction, 1);
-            } while (state_ == State::Tuned && hz_ != last && std::fabs(hz_ - from) <= reach(spectrum) + 50);
+            } while (hz_ != last && fallsBack());
             changed(now);
             return true;
         }
@@ -74,11 +96,14 @@ bool RadioTuner::poll(uint32_t pressed, uint32_t held, uint32_t now, const Radio
     }
     const bool settled = state_ == State::Scrolling && now - movedAt_ >= SettleMs;
     const bool retry = state_ == State::Empty && now - retryAt_ >= RetryMs;
+    if (settled && atService()) {
+        state_ = State::Tuned;
+        return true;
+    }
     if ((!settled && !retry) || !spectrum.ready()) return false;
     retryAt_ = now;
     if (const auto *signal = spectrum.nearest(float(hz_), reach(spectrum))) {
-        hz_ = signal->hz;
-        state_ = State::Tuned;
+        take(signal->hz, spectrum);
         return true;
     }
     state_ = State::Empty;
@@ -86,7 +111,7 @@ bool RadioTuner::poll(uint32_t pressed, uint32_t held, uint32_t now, const Radio
 }
 
 bool RadioTuner::recover(bool locked, uint32_t now, const RadioSpectrum &spectrum) {
-    if (state_ != State::Tuned || locked) {
+    if (state_ != State::Tuned || locked || atService()) {
         lockedAt_ = now;
         return false;
     }

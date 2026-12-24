@@ -172,11 +172,13 @@ int main(int argc, char **argv) {
     // DCF77 near the noise: the seconds, then the time and date, past midnight.
     dcf77 = true;
     dcf77From = sample;
-    millivolts = .5;
-    settings.hz = 78000;
+    millivolts = .02; // About as weak as the station search can find.
+    settings.hz = 77000;
     settings.band = 1;
     CHECK(radio.start(samples, workspace, settings));
     CHECK(!radio.timeSignal());
+    run(1, 1u << RG_RIGHT_KEY);
+    CHECK(radio.timeSignal());
     const auto wait = [&](double seconds) { run(seconds - double(sample - dcf77From) / RadioReceiver::SampleRate); };
     const auto picture = [&](const char *name) {
         radio.draw(canvas, "BAT 82%  3.95 V", "");
@@ -204,7 +206,9 @@ int main(int argc, char **argv) {
     wait(230.5);
     CHECK(clock->valid && clock->second == 50);
     picture("dcf77-time");
-    // Scrolling away returns to the spectrum.
+    // A strong carrier: scrolling away returns to the spectrum and stays there.
+    millivolts = .5;
+    run(8);
     run(1, 1u << RG_LEFT_KEY);
     CHECK(!radio.timeSignal());
     CHECK(radio.stop().hz == 76000);
