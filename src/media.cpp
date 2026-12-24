@@ -6,22 +6,26 @@
 #include <cstring>
 
 namespace retrogo {
-bool prepareMedia() {
+FRESULT prepareMedia(const char *&failedPath) {
     const char *const dirs[] = {
         "/openosc", GamesPath, RomsPath, CoresPath, SavesPath, BiosPath,
         "/openosc/games/saves/a", "/openosc/games/saves/b",
         "/openosc/games/controls", "/openosc/games/controls/a", "/openosc/games/controls/b"
     };
     for (const auto *path : dirs) {
-        auto result = f_mkdir(path);
-        if (result == FR_EXIST) {
-            FILINFO item{};
-            if (f_stat(path, &item) != FR_OK || !(item.fattrib & AM_DIR)) return false;
-        } else if (result != FR_OK) {
-            return false;
+        failedPath = path;
+        FILINFO item{};
+        auto result = f_stat(path, &item);
+        if (result == FR_OK) {
+            if (!(item.fattrib & AM_DIR)) return FR_EXIST;
+            continue;
         }
+        if (result != FR_NO_FILE) return result;
+        result = f_mkdir(path);
+        if (result != FR_OK) return result;
     }
-    return true;
+    failedPath = nullptr;
+    return FR_OK;
 }
 
 bool filePath(char (&output)[PathSize], const char *directory, const char *name) {

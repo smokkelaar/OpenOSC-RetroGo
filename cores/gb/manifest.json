@@ -1,5 +1,6 @@
 {
   "id": "gb",
+  "abi": 4,
   "extensions": ["gb", "gbc"],
   "width": 160,
   "height": 144,

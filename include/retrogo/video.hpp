@@ -26,9 +26,11 @@ class Video {
 public:
     bool initialize();
     uint16_t *back();
+    uint16_t *backIfReady();
     void present();
 private:
     unsigned front_ = 0;
+    uint32_t presentedAt_ = 0;
 };
 
 class FrameClock {
@@ -38,7 +40,8 @@ public:
     static uint32_t now();
     void begin(uint32_t numerator, uint32_t denominator);
     bool due() const;
-    void advance();
+    bool nextFrameDue() const;
+    void advance(bool hostPaced);
 private:
     uint32_t deadline_ = 0, whole_ = 0, fraction_ = 0, denominator_ = 1, carry_ = 0;
 };

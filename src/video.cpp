@@ -25,11 +25,19 @@ uint16_t *Video::back() {
     return frames[front_ ^ 1];
 }
 
+uint16_t *Video::backIfReady() {
+    if (!(LTDC->SRCR & LTDC_SRCR_VBR)) return frames[front_ ^ 1];
+    if (openosc::Board::milliseconds() - presentedAt_ <= 30) return nullptr;
+    // Preserve display recovery if the peripheral actually stopped swapping.
+    return openosc::Display::restart(frames[front_]) ? frames[front_ ^ 1] : nullptr;
+}
+
 void Video::present() {
     front_ ^= 1;
     __DSB();
     LTDC_Layer1->CFBAR = reinterpret_cast<uintptr_t>(frames[front_]);
     LTDC->SRCR = LTDC_SRCR_VBR;
+    presentedAt_ = openosc::Board::milliseconds();
 }
 
 bool FrameClock::initialize() {
@@ -48,6 +56,7 @@ bool FrameClock::initialize() {
 void FrameClock::stop() { TIM2->CR1 &= ~TIM_CR1_CEN; }
 uint32_t FrameClock::now() { return TIM2->CNT; }
 bool FrameClock::due() const { return int32_t(now() - deadline_) >= 0; }
+bool FrameClock::nextFrameDue() const { return int32_t(now() - (deadline_ + whole_)) >= 0; }
 
 void FrameClock::begin(uint32_t numerator, uint32_t denominator) {
     whole_ = numerator / denominator;
@@ -57,7 +66,10 @@ void FrameClock::begin(uint32_t numerator, uint32_t denominator) {
     carry_ = 0;
 }
 
-void FrameClock::advance() {
+void FrameClock::advance(bool hostPaced) {
+    // Keep an up-to-date timer deadline to take over on USB suspend/detach.
+    // The independent timer and the host's USB frame clock may drift apart.
+    if (hostPaced) deadline_ = now();
     deadline_ += whole_;
     carry_ += fraction_;
     if (carry_ >= denominator_) {

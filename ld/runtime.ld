@@ -1,6 +1,6 @@
 ENTRY(Reset_Handler)
 MEMORY {
-    FLASH (rx)   : ORIGIN = 0x081A0400, LENGTH = 383K
+    FLASH (rx)   : ORIGIN = 0x081C0400, LENGTH = 255K
     RAM (rw)     : ORIGIN = 0x20000000, LENGTH = 0x1FF00
     VIDEO (rw)   : ORIGIN = 0x24000000, LENGTH = 512K
     CORE (rwx)   : ORIGIN = 0x24080000, LENGTH = 512K
@@ -41,5 +41,5 @@ SECTIONS {
     ASSERT(ADDR(.workspace) + SIZEOF(.workspace) <= ORIGIN(CORE),
            "CPU workspace overlaps the core arena")
     ASSERT(LOADADDR(.data) + SIZEOF(.data) <= ORIGIN(FLASH) + LENGTH(FLASH),
-           "Retro-Go exceeds 383 KiB payload")
+           "Retro-Go exceeds 255 KiB payload")
 }

@@ -5,9 +5,9 @@
 #include <cstring>
 
 namespace openosc {
-inline constexpr uint32_t RetroGoBase = 0x081a0000;
+inline constexpr uint32_t RetroGoBase = 0x081c0000;
 inline constexpr uint32_t RetroGoVectors = RetroGoBase + layout::HeaderBytes;
-inline constexpr uint32_t RetroGoMaxPayload = 383u * 1024u;
+inline constexpr uint32_t RetroGoMaxPayload = 255u * 1024u;
 
 static_assert(RetroGoVectors + RetroGoMaxPayload == layout::FlashEnd);
 static_assert(RetroGoBase % layout::SectorBytes == 0);

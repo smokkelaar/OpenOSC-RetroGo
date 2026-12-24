@@ -11,7 +11,7 @@ inline constexpr char ControlsPath[] = "/openosc/games/controls";
 inline constexpr char BiosPath[] = "/openosc/games/bios";
 inline constexpr unsigned PathSize = 320;
 
-bool prepareMedia();
+FRESULT prepareMedia(const char *&failedPath);
 bool filePath(char (&output)[PathSize], const char *directory, const char *name);
 const char *extensionOf(const char *name);
 

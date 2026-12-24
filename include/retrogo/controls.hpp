@@ -13,6 +13,10 @@ inline constexpr const char *KeyNames[] = {
 static_assert(std::size(KeyNames) == RG_KEY_COUNT);
 
 constexpr bool assignable(unsigned key) { return key < RG_KEY_COUNT && key != RG_MENU_KEY; }
+constexpr bool gameAssignable(unsigned key, unsigned abi) {
+    return assignable(key) && (abi < 4 || (key != RG_AUTO_KEY && key != RG_HOLD_KEY));
+}
+void reserveVolumeKeys(Bindings &bindings, unsigned abi);
 bool validBindings(const Bindings &bindings, uint16_t mask);
 void assign(Bindings &bindings, unsigned action, uint8_t key);
 uint32_t translate(const Bindings &bindings, uint32_t physical);

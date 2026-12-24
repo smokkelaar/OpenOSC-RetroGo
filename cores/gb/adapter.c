@@ -8,7 +8,9 @@
 #include "gnuboy/rtc.h"
 #include "gnuboy/sound.h"
 
-enum { BankBytes = 16384, CacheSlots = 8, FrameCycles = 35112, StateVersion = 1 };
+/* Keep frequently switched music and graphics banks resident during play.
+ * The fixed bank and these slots live in the 512 KiB loadable core arena. */
+enum { BankBytes = 16384, CacheSlots = 14, FrameCycles = 35112, StateVersion = 1 };
 static RgHost host;
 static byte fixed_bank[BankBytes];
 static struct {
@@ -22,7 +24,7 @@ static byte cart[128 * 1024];
 static uint32_t phase;
 extern int lcd_latched_wy;
 
-const byte *rom_loadbank(unsigned bank, unsigned pinned)
+static const byte *load_bank(unsigned bank, unsigned pinned, int keep_live_map)
 {
     if (!bank) return fixed_bank;
     unsigned victim = 0, oldest = 0;
@@ -36,6 +38,7 @@ const byte *rom_loadbank(unsigned bank, unsigned pinned)
             break;
         }
         const unsigned elapsed = age - cache[i].age;
+        if (keep_live_map && (cache[i].bytes == mbc.rmap[0] || cache[i].bytes == mbc.rmap[4])) continue;
         if (cache[i].bank != pinned && elapsed >= oldest) {
             victim = i;
             oldest = elapsed;
@@ -44,10 +47,18 @@ const byte *rom_loadbank(unsigned bank, unsigned pinned)
     if (rom_error || host.read_rom(host.context, bank * BankBytes, cache[victim].bytes, BankBytes)) {
         rom_error = 1;
         memset(cache[victim].bytes, 0xff, BankBytes);
+        /* Never publish an incomplete read as a cache hit on retry. */
+        cache[victim].bank = (unsigned)-1;
+        return cache[victim].bytes;
     }
     cache[victim].bank = bank;
     cache[victim].age = ++age;
     return cache[victim].bytes;
+}
+
+const byte *rom_loadbank(unsigned bank, unsigned pinned)
+{
+    return load_bank(bank, pinned, 0);
 }
 
 uint32_t cart_seconds(void)
@@ -112,19 +123,21 @@ enum RgResult rg_open(const RgHost *services, uint32_t bytes)
     rom.name[16] = 0;
     rom.checksum = h[0x14e] | (h[0x14f] << 8);
 
+    fb = (struct fb){ .ptr = (byte *)pixels, .w = GB_WIDTH, .h = GB_HEIGHT,
+                      .pitch = GB_WIDTH * sizeof(uint16_t), .format = GB_PIXEL_565_LE, .enabled = 1 };
     hw_reset();
     lcd_reset();
     cpu_reset();
     mbc_reset();
     sound_reset();
     pal_set_dmg(0);
-    fb = (struct fb){ .ptr = (byte *)pixels, .w = GB_WIDTH, .h = GB_HEIGHT,
-                      .pitch = GB_WIDTH * sizeof(uint16_t), .format = GB_PIXEL_565_LE, .enabled = 1 };
     return rom_error ? RG_ROM_IO : RG_OK;
 }
 
-enum RgResult rg_run(uint32_t buttons, const uint16_t **frame)
+enum RgResult rg_run(uint32_t buttons, const uint16_t **frame, RgAudioFrame *audio)
 {
+    if (audio) audio->frames = 0;
+    sound_begin(audio ? audio->samples : NULL, audio ? audio->capacity : 0);
     static const byte translate[] = {
         PAD_UP, PAD_DOWN, PAD_LEFT, PAD_RIGHT, PAD_A, PAD_B, PAD_START, PAD_SELECT
     };
@@ -137,6 +150,8 @@ enum RgResult rg_run(uint32_t buttons, const uint16_t **frame)
     }
     const int requested = FrameCycles - phase;
     const int cycles = cpu_emulate(requested);
+    const uint32_t audio_frames = sound_end();
+    if (audio) audio->frames = audio_frames;
     if (rom_error) return RG_ROM_IO;
     if (cycles < 0) return RG_BAD_ROM;
     phase = cycles - requested;
@@ -209,6 +224,15 @@ enum RgResult rg_load(enum RgSaveKind kind, const void *data, uint32_t size)
             s->lcd.cycles < -128 || s->lcd.cycles > 228 || s->hi[RI_LY] > 153 ||
             (unsigned)s->latched_wy > 255 || s->snd.cycles >= 4096 || !valid_rtc(&s->rtc))
             return RG_BAD_SAVE;
+        /* Acquire both banks before changing any live registers or RAM. */
+        if (rom_error) return RG_ROM_IO;
+        const unsigned low = lower_rom_bank(s->model, s->rom_bank);
+        load_bank(low, 0, 1);
+        if (!rom_error) load_bank((unsigned)s->rom_bank % mbc.romsize, low, 1);
+        if (rom_error) {
+            rom_error = 0;
+            return RG_ROM_IO;
+        }
         phase = s->phase;
         cpu = s->cpu;
         hw = s->hw;
@@ -222,10 +246,14 @@ enum RgResult rg_load(enum RgSaveKind kind, const void *data, uint32_t size)
         mbc.enableram = s->ram_enabled;
         memcpy(ram.hi, s->hi, sizeof(ram.hi));
         memcpy(ram.ibank, s->wram, sizeof(ram.ibank));
+        sound_restore();
         pal_dirty();
         mem_updatemap();
     }
-    rtc.epoch = cart_seconds();
+    /* A clocked cartridge resumes from its saved time. Non-RTC cartridges
+     * retain this legacy prefix verbatim so an unchanged battery save keeps
+     * the same checksum after loading on a different boot. */
+    if (mbc.rtc) rtc.epoch = cart_seconds();
     memcpy(cart, (const byte *)data + prefix, ram.cart_bytes);
     return rom_error ? RG_ROM_IO : RG_OK;
 }

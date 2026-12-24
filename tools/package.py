@@ -11,9 +11,9 @@ CORE_HEADER = struct.Struct("<8s17I4H16s32s12B")
 CORE_BASE = 0x24080000
 CORE_CAPACITY = 512 * 1024
 HEADER_BYTES = 1024
-SLOT_BASE = 0x081A0000
+SLOT_BASE = 0x081C0000
 SLOT_VECTOR = SLOT_BASE + HEADER_BYTES
-SLOT_PAYLOAD = 383 * 1024
+SLOT_PAYLOAD = 255 * 1024
 
 
 def symbols(nm, elf):
@@ -62,7 +62,7 @@ def retrogo_image(payload, version, board_id):
     if not encoded or len(encoded) > 31 or not all(32 <= b <= 126 for b in encoded):
         raise ValueError("version must contain 1..31 printable ASCII characters")
     if len(payload) > SLOT_PAYLOAD:
-        raise ValueError("Retro-Go payload does not fit 383 KiB slot")
+        raise ValueError("Retro-Go payload does not fit 255 KiB slot")
     check_vectors(payload, SLOT_VECTOR, "Retro-Go")
     header = bytearray(HEADER_BYTES)
     struct.pack_into("<8s6I32s", header, 0, b"OPENOSC1", 1, HEADER_BYTES, board_id,

@@ -22,8 +22,17 @@ def profiles(text):
 
 
 def spi(text):
+    # Polling receive-only mode clocks the NOR while a USB interrupt preempts
+    # the reader, even if SPI4's eight-byte FIFO is full. Full-duplex HAL
+    # bounds TX lead by RX FIFO capacity, so dummy clocks stop during the IRQ.
+    # SPI NOR ignores MOSI during read payloads, and CS stays asserted.
     for before, after in (("RCC_SPI45CLKSOURCE_PCLK2", "RCC_SPI45CLKSOURCE_HSI"),
-                          ("SPI_BAUDRATEPRESCALER_16", "SPI_BAUDRATEPRESCALER_8")):
+                          ("SPI_BAUDRATEPRESCALER_16", "SPI_BAUDRATEPRESCALER_8"),
+                          ("const uint16_t chunk = size > 4096 ? 4096 : size;",
+                           "static constexpr uint8_t dummy[256]{};\n"
+                           "        const uint16_t chunk = size > sizeof dummy ? sizeof dummy : size;"),
+                          ("HAL_SPI_Receive(&handle_, read, chunk, 100)",
+                           "HAL_SPI_TransmitReceive(&handle_, dummy, read, chunk, 100)")):
         if text.count(before) != 1:
             raise ValueError(f"Cannot find the OpenOSC SPI setting {before}")
         text = text.replace(before, after)

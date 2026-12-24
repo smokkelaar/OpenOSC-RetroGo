@@ -43,6 +43,10 @@ extern struct mbc mbc;
 extern struct rom rom;
 extern struct ram ram;
 
+static inline unsigned lower_rom_bank(int model, int bank)
+{
+	return mbc.type == MBC_MBC1 && model ? (unsigned)(bank & 0x60) % mbc.romsize : 0;
+}
 
 void mem_updatemap();
 void mem_write(word a, byte b);

@@ -1,6 +1,11 @@
 #include "retrogo/controls.hpp"
 
 namespace retrogo {
+void reserveVolumeKeys(Bindings &bindings, unsigned abi) {
+    for (auto &key : bindings)
+        if (!gameAssignable(key, abi)) key = RG_UNBOUND;
+}
+
 bool validBindings(const Bindings &bindings, uint16_t mask) {
     uint32_t occupied = 0;
     for (unsigned i = 0; i < bindings.size(); ++i) {
